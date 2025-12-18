@@ -1,0 +1,37 @@
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.interval import IntervalTrigger
+from apscheduler.triggers.cron import CronTrigger
+import logging
+from .ml_model import train_model
+
+logger = logging.getLogger(__name__)
+
+class TrainingScheduler:
+    def __init__(self):
+        self.scheduler = AsyncIOScheduler()
+        
+    def start(self):
+        # Schedule training every day at 3 AM
+        self.scheduler.add_job(
+            self.run_training_job,
+            CronTrigger(hour=3, minute=0),
+            id='model_retraining',
+            replace_existing=True
+        )
+        self.scheduler.start()
+        logger.info("Training Scheduler started. Next run at 03:00.")
+
+    def shutdown(self):
+        self.scheduler.shutdown()
+        logger.info("Training Scheduler stopped.")
+        
+    async def run_training_job(self):
+        logger.info("Starting scheduled model retraining...")
+        try:
+            # train_model is sync, so run in executor
+            import asyncio
+            loop = asyncio.get_running_loop()
+            acc = await loop.run_in_executor(None, train_model)
+            logger.info(f"Model retraining complete. Accuracy: {acc:.4f}")
+        except Exception as e:
+            logger.error(f"Retraining failed: {e}")

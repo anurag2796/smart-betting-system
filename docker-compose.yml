@@ -1,0 +1,79 @@
+version: '3.8'
+
+services:
+  # 1. Main API / Dashboard Backend
+  api:
+    build: .
+    command: uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/smart_bets
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      - db
+      - redis
+    volumes:
+      - .:/app
+
+  # 2. Database
+  db:
+    image: postgres:15
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=smart_bets
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # 3. Redis (Message Broker)
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  # 4. Microservices
+  ingester:
+    build: .
+    command: python -m backend.services.ingester
+    environment:
+      - REDIS_URL=redis://redis:6379
+      - ODDS_API_KEY=${ODDS_API_KEY}
+    depends_on:
+      - redis
+
+  quant:
+    build: .
+    command: python -m backend.services.quant
+    environment:
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      - redis
+
+  execution:
+    build: .
+    command: python -m backend.services.execution
+    environment:
+      - REDIS_URL=redis://redis:6379
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/smart_bets
+    depends_on:
+      - redis
+      - db
+
+  closer:
+    build: .
+    command: python -m backend.services.closer
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/smart_bets
+    depends_on:
+      - db
+
+volumes:
+  pgdata:

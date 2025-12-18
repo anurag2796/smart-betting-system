@@ -1,0 +1,243 @@
+
+import requests
+from datetime import datetime, timedelta
+import random
+from sqlalchemy import func, select
+from .database import AsyncSessionLocal, Team, Match
+from .fpl_engine import get_team_status
+# Note: requests is still blocking. Phase 2 roadmap is to use aiohttp.
+# For Phase 1, we can wrap requests or just leave it blocking for the HTTP part, 
+# but DB part MUST be async to work with AsyncSessionLocal.
+# Ideally we should use aiohttp now if easy, but sticking to plan: "Refactor database to Async".
+# But AsyncSessionLocal requires async context manager. So functions MUST be async.
+# If function is async, using 'requests' blocks the whole loop!
+# I should probably just switch to httpx or aiohttp now, since I added httpx to requirements.
+import httpx
+import asyncio
+
+# Configuration
+# Get free key from: https://the-odds-api.com/
+API_KEY = "cc90875268dcbc902dd5b68ee1d599fc" 
+BASE_URL = "https://api.the-odds-api.com/v4/sports/soccer_epl/odds"
+
+class LiveEngine:
+    def __init__(self, api_key=None):
+        self.api_key = api_key or API_KEY
+        
+    async def fetch_live_odds(self):
+        """
+        Fetches live odds from The-Odds-API.
+        If no API key (or invalid), returns MOCK data for demonstration.
+        """
+        if self.api_key == "YOUR_API_KEY_HERE":
+            print(" Using MOCK Live Data (No API Key)")
+            return await self._get_mock_data()
+            
+        params = {
+            'apiKey': self.api_key,
+            'regions': 'uk',
+            'markets': 'h2h',
+            'oddsFormat': 'decimal'
+        }
+        
+        try:
+            # Use httpx for async http
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                response = await client.get(BASE_URL, params=params)
+            
+            if response.status_code != 200:
+                print(f" API Error: {response.text}")
+                return await self._get_mock_data()
+                
+            data = response.json()
+            matches = []
+            for item in data[:5]: # Update Limit
+                home = item['home_team']
+                away = item['away_team']
+                # Fetch Stats
+                # 1. FPL Data (Injuries, etc)
+                # get_team_status is sync. We should wrap it or accept block.
+                # Wrapping in thread:
+                loop = asyncio.get_running_loop()
+                fpl_data = await loop.run_in_executor(None, get_team_status, home)
+                
+                # 2. Database Stats (Form, GS, GC) - Now async
+                h_stats = await self._get_db_stats(home)
+                a_stats = await self._get_db_stats(away)
+                
+                outcomes = self._extract_odds(item['bookmakers'])
+                if not outcomes: continue
+                
+                # Parse odds ...
+                h_odd = d_odd = a_odd = 0
+                for o in outcomes:
+                    if o['name'] == home: h_odd = o['price']
+                    elif o['name'] == away: a_odd = o['price']
+                    elif o['name'] == 'Draw': d_odd = o['price']
+                    
+                # Database Lookup for Match ID
+                # We need to find the specific match object ID to link to history
+                # Ideally StreamIngestor creates it. We need to query it here.
+                # For demo speed, if we can't find it easily, use a placeholder or 1.
+                # Let's try to query by team IDs:
+                match_id = 999 
+                if h_stats.get('id') and a_stats.get('id'):
+                     async with AsyncSessionLocal() as session:
+                        result = await session.execute(
+                            select(Match).filter(
+                                Match.home_team_id == h_stats['id'], 
+                                Match.away_team_id == a_stats['id'],
+                                Match.date >= datetime.utcnow() - timedelta(hours=4) # Recent/Upcoming
+                            )
+                        )
+                        m_obj = result.scalars().first()
+                        if m_obj: match_id = m_obj.id
+
+                matches.append({
+                    "match_id": match_id,
+                    "match": f"{home} vs {away}",
+                    "home_team": home,
+                    "away_team": away,
+                    "start_time": item['commence_time'],
+                    "odds_h": h_odd,
+                    "odds_d": d_odd,
+                    "odds_a": a_odd,
+                    "home_form": h_stats["form"],
+                    "away_form": a_stats["form"],
+                    "home_gs": h_stats["gs"],
+                    "away_gs": a_stats["gs"],
+                    "home_gc": h_stats["gc"],
+                    "away_gc": a_stats["gc"],
+                    "home_att": h_stats["att"],
+                    "away_att": a_stats["att"],
+                    "home_injuries": fpl_data.get('key_injuries', [])
+                })
+            return matches
+            
+        except Exception as e:
+            print(f" Connection Error: {e}")
+            return await self._get_mock_data()
+
+    async def _get_db_stats(self, team_name):
+        """
+        Calculates simple stats (Recent Form, GS, GC) from local DB history.
+        """
+        async with AsyncSessionLocal() as session:
+            try:
+                # 1. Find Team
+                result = await session.execute(select(Team).filter(Team.name == team_name))
+                team = result.scalars().first()
+                if not team:
+                    return {"form": 0, "gs": 0, "gc": 0, "att": 0}
+                    
+                # 2. Get last 5 matches
+                stmt = select(Match).filter(
+                    (Match.home_team_id == team.id) | (Match.away_team_id == team.id),
+                    Match.full_time_result.isnot(None) # Finished matches
+                ).order_by(Match.date.desc()).limit(5)
+                
+                result = await session.execute(stmt)
+                matches = result.scalars().all()
+                
+                if not matches:
+                    return {"form": 0, "gs": 0, "gc": 0, "att": 0, "id": None}
+                    
+                points = 0
+                gs = 0
+                gc = 0
+                
+                total_att_strength = 0
+                
+                for m in matches:
+                    is_home = (m.home_team_id == team.id)
+                    # Points
+                    if m.full_time_result == 'D':
+                        points += 1
+                    elif (is_home and m.full_time_result == 'H') or (not is_home and m.full_time_result == 'A'):
+                        points += 3
+                        
+                    # Goals & Stats
+                    if is_home:
+                        gs += (m.home_goals_scored or 0)
+                        gc += (m.home_goals_conceded or 0)
+                        st = (m.home_shots_target or 0)
+                        co = (m.home_corners or 0)
+                    else:
+                        gs += (m.away_goals_scored or 0)
+                        gc += (m.away_goals_conceded or 0)
+                        st = (m.away_shots_target or 0)
+                        co = (m.away_corners or 0)
+                    
+                    # Attack Strength: (Goals*3 + ShotsOnTarget + Corners/2)
+                    total_att_strength += ((gs_match := (m.home_goals_scored if is_home else m.away_goals_scored) or 0) * 3 + st + co/2)
+
+                att_strength = total_att_strength / len(matches) if matches else 0
+                
+                # Try to find current match ID (Hack for demo: Use most recent game or look for future)
+                # Ideally we query the 'upcoming' match ID.
+                # Let's simple return None here, and logic in fetch_live_odds does lookup.
+                return {"form": points, "gs": gs, "gc": gc, "att": att_strength, "id": team.id}
+                
+            except Exception as e:
+                print(f"DB Stats Error: {e}")
+                return {"form": 0, "gs": 0, "gc": 0, "att": 0}
+
+    def _extract_odds(self, bookmakers):
+        if not bookmakers: return []
+        bookie = bookmakers[0]
+        markets = bookie.get('markets', [])
+        if not markets: return []
+        return markets[0].get('outcomes', [])
+
+    async def _get_mock_data(self):
+        """Generates realistic mock live matches for 'Virtual Betting' demo."""
+        teams = ["Arsenal", "Man City", "Liverpool", "Chelsea", "Man Utd", "Tottenham"]
+        matches = []
+        
+        # Create 3 random upcoming matches
+        import random
+        random.shuffle(teams)
+        for i in range(0, 6, 2):
+            home = teams[i]
+            away = teams[i+1]
+            
+            # Realistic Odds
+            h_odd = round(random.uniform(1.5, 3.5), 2)
+            a_odd = round(random.uniform(2.0, 4.5), 2)
+            d_odd = round(random.uniform(3.0, 3.8), 2)
+            
+            # Fetch stats for mock (async)
+            h_stats = await self._get_db_stats(home)
+            a_stats = await self._get_db_stats(away)
+            
+            # Find ID if possible or mock
+            matches.append({
+                "match_id": i + 1, # Mock ID
+                "match": f"{home} vs {away}",
+                "home_team": home,
+                "away_team": away,
+                "start_time": datetime.utcnow().isoformat(),
+                "odds_h": h_odd,
+                "odds_d": d_odd,
+                "odds_a": a_odd,
+                "home_form": h_stats["form"],
+                "away_form": a_stats["form"],
+                "home_gs": h_stats["gs"],
+                "away_gs": a_stats["gs"],
+                "home_gc": h_stats["gc"],
+                "away_gc": a_stats["gc"],
+                "home_att": h_stats["att"],
+                "away_att": a_stats["att"],
+                "home_injuries": [] # Mock no injuries
+            })
+        return matches
+
+    def _parse_api_response(self, data):
+        """Parses real API response into unified format."""
+        # The-Odds-API format is list of events
+        # specific parsing logic here...
+        # For Phase 1 start, we return raw data or simplified list
+        return data
+
+# Singleton
+live_engine = LiveEngine()

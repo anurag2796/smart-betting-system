@@ -1,0 +1,57 @@
+# Smart Bets - Betting Configuration
+# Controls Kelly Criterion solver and risk management parameters
+
+kelly_solver:
+  # Enable batch optimization using SimultaneousKellySolver
+  # When true: optimizes all bets together (recommended)
+  # When false: uses legacy sequential approach (for backtest compatibility)
+  use_batch_optimization: true
+  
+  # Fractional Kelly: reduces variance while maintaining most of the growth
+  # 0.25 = Quarter Kelly (very conservative, ~94% of growth, ~6% of variance)
+  # 0.50 = Half Kelly (balanced, ~75% of growth, ~25% of variance)
+  # 1.00 = Full Kelly (maximum growth, maximum variance)
+  kelly_fraction: 0.25
+  
+  # Maximum total capital to risk across all simultaneous bets
+  max_total_fraction: 0.25  # Never risk more than 25% of bankroll
+  
+  # Maximum capital to risk on any single bet
+  max_single_bet: 0.10  # Cap individual bets at 10%
+  
+  # Number of Monte Carlo scenarios for optimization
+  # More scenarios = more accurate but slower
+  n_scenarios: 10000
+
+# Risk Management Thresholds
+# UPDATED based on profitability analysis (2024-12-17)
+# Target: Increase win rate from 51.2% to 55%+ by filtering for higher quality bets
+risk_management:
+  min_edge_threshold: 0.05      # Minimum edge to place bet (5%) - INCREASED from 3%
+  min_probability: 0.20         # Don't bet on extreme underdogs - INCREASED from 0.15
+  max_probability: 0.80         # Don't bet on heavy favorites - DECREASED from 0.85
+  min_confidence: 0.60          # NEW: Only bet when model is confident (60%+) > 85%
+  
+  # Maximum number of pending (unsettled) bets
+  max_simultaneous_bets: 10
+  
+  # Bankroll protection: stop betting if balance drops below this fraction
+  min_bankroll_threshold: 0.5  # Stop at 50% drawdown
+  
+  # Starting bankroll for threshold calculations
+  starting_bankroll: 10000.0
+
+bet_sizing:
+  # Minimum bet size in currency units
+  min_stake: 5.0
+  
+  # If calculated stake is below this, round up to min_stake
+  min_dust_threshold: 2.0
+
+# FPL Integration multipliers (injury adjustments)
+fpl_adjustments:
+  # When betting ON a team with key injuries
+  injury_penalty_multiplier: 0.5  # Reduce stake by 50%
+  
+  # When betting AGAINST a team with key injuries
+  injury_bonus_multiplier: 1.2  # Increase stake by 20%

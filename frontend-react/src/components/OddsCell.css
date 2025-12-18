@@ -1,0 +1,56 @@
+.odds-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-family: 'JetBrains Mono', monospace;
+    font-weight: 600;
+    transition: background-color 0.5s ease;
+}
+
+.odds-value {
+    font-size: 0.95rem;
+    transition: color 0.3s ease;
+}
+
+.odds-arrow {
+    font-size: 0.8rem;
+    font-weight: bold;
+    opacity: 0.8;
+}
+
+/* Flash Animations */
+.flash-green {
+    background-color: rgba(16, 185, 129, 0.3) !important;
+    animation: flashGreen 500ms ease-out;
+}
+
+.flash-red {
+    background-color: rgba(239, 68, 68, 0.3) !important;
+    animation: flashRed 500ms ease-out;
+}
+
+@keyframes flashGreen {
+    0% {
+        background-color: rgba(16, 185, 129, 0.6);
+        box-shadow: 0 0 10px rgba(16, 185, 129, 0.5);
+    }
+
+    100% {
+        background-color: transparent;
+        box-shadow: none;
+    }
+}
+
+@keyframes flashRed {
+    0% {
+        background-color: rgba(239, 68, 68, 0.6);
+        box-shadow: 0 0 10px rgba(239, 68, 68, 0.5);
+    }
+
+    100% {
+        background-color: transparent;
+        box-shadow: none;
+    }
+}

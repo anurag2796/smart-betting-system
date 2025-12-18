@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Bets - Quant Trading Terminal</title>
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        slate: {
+                            850: '#1e293b',
+                            900: '#0f172a',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+    <style>
+        /* Custom scrollbar */
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: #0f172a;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: #334155;
+            border-radius: 4px;
+        }
+
+        ::-webkit-scrollbar-thumb:hover {
+            background: #475569;
+        }
+    </style>
+</head>
+
+<body class="bg-slate-900 text-slate-200 font-sans antialiased h-screen overflow-hidden flex flex-col">
+
+    <!-- Navbar -->
+    <nav class="bg-slate-800 border-b border-slate-700 px-6 py-3 flex justify-between items-center shadow-lg z-10">
+        <div class="flex items-center gap-3">
+            <div class="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center shadow-blue-500/50 shadow-md">
+                <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                        d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"></path>
+                </svg>
+            </div>
+            <h1 class="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-teal-400">Smart
+                Bets AI</h1>
+        </div>
+
+        <div class="flex items-center gap-6">
+            <div class="flex flex-col items-end">
+                <span class="text-xs text-slate-400 uppercase tracking-wider">Wallet Balance</span>
+                <span class="text-xl font-mono text-green-400 font-bold" id="wallet-balance">$0.00</span>
+            </div>
+            <div class="h-8 w-px bg-slate-700"></div>
+
+            <!-- Actions -->
+            <div class="flex gap-2">
+                <button id="btn-simulate"
+                    class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-md text-sm font-medium transition shadow-lg shadow-blue-900/20 flex items-center gap-2">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                            d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z">
+                        </path>
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                            d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                    </svg>
+                    Run Sim
+                </button>
+                <button id="btn-train"
+                    class="bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded-md text-sm font-medium transition border border-slate-600">Train
+                    AI</button>
+                <button id="btn-reset"
+                    class="bg-red-900/30 hover:bg-red-900/50 text-red-400 px-4 py-2 rounded-md text-sm font-medium transition border border-red-900/50">Reset
+                    DB</button>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Main Layout -->
+    <main class="flex-1 overflow-hidden flex gap-4 p-4">
+
+        <!-- LEFT: Live Market & Odds History -->
+        <div class="flex-[2] flex flex-col gap-4 overflow-hidden">
+
+            <!-- Live Market Table -->
+            <div class="bg-slate-800 rounded-xl border border-slate-700 shadow-xl flex flex-col flex-1 overflow-hidden">
+                <div
+                    class="px-5 py-3 border-b border-slate-700 bg-slate-800/50 flex justify-between items-center backdrop-blur-sm">
+                    <h2 class="font-semibold text-slate-100 flex items-center gap-2">
+                        <span class="relative flex h-3 w-3">
+                            <span
+                                class="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>
+                            <span class="relative inline-flex rounded-full h-3 w-3 bg-green-500"></span>
+                        </span>
+                        Live Market Stream
+                    </h2>
+                    <span class="text-xs px-2 py-1 bg-slate-700 rounded text-slate-400">Updates every 60s</span>
+                </div>
+
+                <div class="overflow-auto flex-1 p-0">
+                    <table class="w-full text-left text-sm">
+                        <thead class="bg-slate-900/50 text-slate-400 sticky top-0 z-10 backdrop-blur-md">
+                            <tr>
+                                <th class="px-5 py-3 font-medium">Match</th>
+                                <th class="px-5 py-3 font-medium text-center">Live Odds</th>
+                                <th class="px-5 py-3 font-medium text-center">AI Probabilities</th>
+                                <th class="px-5 py-3 font-medium text-center">Exp. Value</th>
+                                <th class="px-5 py-3 font-medium text-right">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="live-market-body" class="divide-y divide-slate-700/50">
+                            <!-- Rows injected by JS -->
+                            <tr>
+                                <td colspan="5" class="p-8 text-center text-slate-500 animate-pulse">Loading market
+                                    data...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Odds History Chart (Collapsible/Fixed height) -->
+            <div class="h-64 bg-slate-800 rounded-xl border border-slate-700 shadow-xl p-4 flex flex-col">
+                <h3 class="text-sm font-semibold text-slate-400 mb-2 flex justify-between">
+                    <span>Odds History Analysis</span>
+                    <span id="chart-match-title" class="text-blue-400">Select a match to view</span>
+                </h3>
+                <div class="relative flex-1 w-full min-h-0">
+                    <canvas id="oddsChart"></canvas>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- RIGHT: Dashboard Stats & Bets -->
+        <div class="flex-1 flex flex-col gap-4 overflow-hidden min-w-[350px] max-w-[450px]">
+
+            <!-- KPI Cards -->
+            <div class="grid grid-cols-2 gap-4">
+                <div
+                    class="bg-slate-800 p-4 rounded-xl border border-slate-700 shadow-lg group hover:border-blue-500/50 transition">
+                    <div class="text-slate-400 text-xs font-semibold uppercase mb-1">Total Bets</div>
+                    <div class="text-2xl font-bold text-white group-hover:scale-105 transition-transform origin-left"
+                        id="stat-total-bets">0</div>
+                </div>
+                <div
+                    class="bg-slate-800 p-4 rounded-xl border border-slate-700 shadow-lg group hover:border-green-500/50 transition">
+                    <div class="text-slate-400 text-xs font-semibold uppercase mb-1">Win Rate</div>
+                    <div class="text-2xl font-bold text-green-400 group-hover:scale-105 transition-transform origin-left"
+                        id="stat-win-rate">0%</div>
+                </div>
+            </div>
+
+            <!-- Recent Activity -->
+            <div class="bg-slate-800 rounded-xl border border-slate-700 shadow-xl flex-1 flex flex-col overflow-hidden">
+                <div class="px-5 py-3 border-b border-slate-700 bg-slate-800/50">
+                    <h2 class="font-semibold text-slate-100">Recent Activity</h2>
+                </div>
+
+                <div class="overflow-auto flex-1 p-0">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-slate-900/50 text-slate-400 sticky top-0">
+                            <tr>
+                                <th class="px-4 py-2">Match</th>
+                                <th class="px-4 py-2">Bet</th>
+                                <th class="px-4 py-2 text-right">Result</th>
+                            </tr>
+                        </thead>
+                        <tbody id="bets-body" class="divide-y divide-slate-700/50">
+                            <!-- Bets injected here -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+
+    <script src="/static/app.js"></script>
+</body>
+
+</html>

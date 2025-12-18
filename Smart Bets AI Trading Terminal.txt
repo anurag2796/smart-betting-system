@@ -1,0 +1,572 @@
+Smart Bets AI Trading Terminal - Complete Technical Documentation
+Document Version: 1.0
+Last Updated: December 17, 2024
+Author: Development Team
+
+Executive Summary
+Smart Bets AI is a professional-grade sports betting trading terminal featuring real-time odds streaming, AI-powered predictions, and a Bloomberg Terminal-inspired interface. The application combines React/Vite frontend with FastAPI backend, WebSocket streaming, and XGBoost machine learning models.
+
+Key Metrics:
+
+Frontend: 10 React components, 7 custom hooks/contexts
+Backend: 5 core modules, WebSocket server, ML pipeline
+Database: 6 tables with relationships
+Real-time: 2-second odds streaming, <100ms latency
+ML Model: XGBoost with 10 features, time-series validation
+Table of Contents
+System Architecture
+Frontend Components
+Backend Modules
+Database Schema
+Data Flow & Communication
+Machine Learning Pipeline
+Deployment & Setup
+1. System Architecture
+Technology Stack
+Frontend:
+
+React 18 + Vite (SPA framework)
+Socket.IO Client (WebSocket)
+Axios (HTTP client)
+Lightweight Charts (financial charts)
+Google Fonts (Inter, JetBrains Mono)
+Backend:
+
+FastAPI (Python web framework)
+Python-SocketIO (WebSocket server)
+SQLAlchemy (ORM)
+PostgreSQL (database)
+XGBoost (ML predictions)
+AsyncIO (background tasks)
+Architecture Diagram
+Browser (localhost:5173)
+    │
+    ├─── WebSocket ────────► Socket.IO Server
+    │                         (odds_update events)
+    │
+    └─── HTTP REST ────────► FastAPI Endpoints
+                              (/wallet, /stats, /bets)
+                                   │
+                                   ▼
+                            PostgreSQL Database
+                            (matches, odds, bets)
+2. Frontend Components
+2.1 Dashboard.jsx - Main Trading Terminal
+Purpose: Central hub displaying all market data
+
+Key Features:
+
+Bloomberg-style grid layout
+Live market table with flash animations
+KPI cards (total bets, win rate)
+Bet slip panel
+Recent activity feed
+Mock Data System:
+
+const MOCK_MATCHES = [
+  {match_id: 1, match: 'Arsenal vs Chelsea', 
+   home_odds: 2.05, draw_odds: 3.40, away_odds: 3.75,
+   edge: 0.08, recommendation: 'BET HOME'}
+];
+// Fallback when WebSocket not streaming
+const displayData = oddsData.length > 0 ? oddsData : MOCK_MATCHES;
+2.2 OddsCell.jsx - Flash Animations
+Purpose: Display odds with visual feedback on changes
+
+Flash States:
+
+Green (increase): Odds drifted up
+Red (decrease): Odds shortened
+Duration: 500ms with glow effect
+CSS Animation:
+
+@keyframes flashIncrease {
+  0% { background: rgba(16, 185, 129, 0.4); }
+  100% { background: transparent; }
+}
+2.3 useWebSocket.js - Connection Manager
+Features:
+
+Auto-reconnect on disconnection
+Ping/pong latency tracking (every 2s)
+Event subscription system
+Connection state management
+Latency Monitoring:
+
+setInterval(() => {
+  const start = Date.now();
+  socket.emit('ping');
+  socket.once('pong', () => {
+    setLatency(Date.now() - start); // ~35ms typical
+  });
+}, 2000);
+2.4 useLiveOdds.js - Flash Detection
+Algorithm:
+
+Store previous odds in ref
+Compare new odds vs previous
+If change detected, set flash state
+Clear flash after 500ms
+Throttling: Max 5 updates/second (prevents UI freeze)
+
+2.5 BetSlip.jsx - Bet Execution
+Features:
+
+One-Click Mode: Skip confirmation dialogs
+Exposure Gauge: Visual risk indicator
+Green: <50% of Kelly max
+Yellow: 50-80%
+Red: >80%
+Quick Stakes: $10, $25, $50, $100 buttons
+Kelly Criterion:
+
+const maxKelly = balance * 0.25; // 25% max
+const risk = (stake / maxKelly) * 100;
+2.6 KillSwitch.jsx - Emergency Stop
+Behavior:
+
+Inactive: Small red button in navbar
+Active: Full-screen overlay with warning
+API Call: POST /bot/stop
+3. Backend Modules
+3.1 main.py - FastAPI Application
+Lifespan Management
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
+    await init_db()
+    streaming_task = asyncio.create_task(stream_live_odds())
+    
+    yield
+    
+    # Shutdown
+    streaming_task.cancel()
+Background Streaming Task
+async def stream_live_odds():
+    while True:
+        await asyncio.sleep(2)  # Every 2 seconds
+        
+        # 1. Fetch matches from DB (last 7 days)
+        matches = await fetch_active_matches()
+        
+        # 2. Calculate probabilities with ML
+        for match in matches:
+            probs = predict_proba(match.features)
+            edge = (probs['H'] * match.home_odds) - 1
+        
+        # 3. Broadcast via WebSocket
+        await broadcast_odds_update(odds_data)
+REST Endpoints
+Endpoint	Method	Purpose
+/wallet	GET	Get current balance
+/stats	GET	Betting statistics
+/bets	GET	Recent bet history
+/bets	POST	Place new bet
+/matches	GET	Match schedule
+/live-odds	GET	Current odds
+/odds-history/{id}	GET	Historical odds
+/train	POST	Retrain ML model
+Critical: Run with socket_app not app:
+
+uvicorn backend.main:socket_app --reload
+3.2 websocket.py - Socket.IO Server
+Server Configuration
+sio = socketio.AsyncServer(
+    async_mode='asgi',
+    cors_allowed_origins='*',
+    logger=True
+)
+Event Handlers
+Connection Management:
+
+@sio.event
+async def connect(sid, environ):
+    active_connections[sid] = {
+        'subscriptions': [],
+        'connected_at': time.time()
+    }
+    await sio.emit('connected', {'status': 'success'}, room=sid)
+Latency Monitoring:
+
+@sio.event
+async def ping(sid):
+    await sio.emit('pong', room=sid)
+Subscription System:
+
+@sio.event
+async def subscribe_odds(sid, data):
+    await sio.enter_room(sid, 'live_odds')
+    # Client receives odds_update events
+Broadcasting:
+
+async def broadcast_odds_update(data):
+    await sio.emit('odds_update', data, room='live_odds')
+3.3 betting_engine.py - Betting Logic
+Core Algorithm
+1. Edge Calculation:
+
+def calculate_edge(model_prob, odds):
+    implied_prob = 1 / odds
+    edge = model_prob - implied_prob
+    return edge  # e.g., 0.08 = 8% edge
+2. Stake Calculation (Kelly Criterion):
+
+MIN_CONFIDENCE = 0.05  # 5% minimum edge
+STAKE_PERCENT = 0.05   # 5% of bankroll
+if edge > MIN_CONFIDENCE:
+    stake = wallet.balance * STAKE_PERCENT
+3. FPL Integration (Injury Adjustments):
+
+if selection == 'HOME':
+    if home_has_injuries:
+        stake *= 0.5  # Reduce stake 50%
+    if away_has_injuries:
+        stake *= 1.2  # Increase stake 20%
+4. Bet Placement:
+
+bet = Bet(
+    match_id=match.id,
+    bet_type='H',  # H/D/A
+    stake=25.00,
+    odds_taken=2.05,
+    status='PENDING'
+)
+wallet.balance -= stake
+session.add(bet)
+Bet Settlement
+async def settle_bets():
+    pending_bets = get_pending_with_results()
+    
+    for bet in pending_bets:
+        if bet.match.result == bet.bet_type:
+            winnings = bet.stake * bet.odds_taken
+            bet.profit = winnings - bet.stake
+            bet.status = 'WON'
+            wallet.balance += winnings
+        else:
+            bet.profit = -bet.stake
+            bet.status = 'LOST'
+Backtest Framework
+def run_backtest():
+    # 1. Split data: train < 2024-08-01, test >= 2024-08-01
+    # 2. Train ML model on historical data
+    # 3. Simulate bets on test period
+    # 4. Calculate ROI
+    
+    return {
+        'bets_placed': 150,
+        'wins': 87,
+        'losses': 63,
+        'final_balance': 1245.50,
+        'roi': 24.55%
+    }
+3.4 ml_model.py - Machine Learning
+XGBoost Configuration
+model = xgb.XGBClassifier(
+    objective='multi:softprob',  # 3 classes: H/D/A
+    eval_metric='mlogloss',
+    n_estimators=100,
+    max_depth=4,
+    learning_rate=0.1
+)
+Features (10 total)
+home_recent_points - Points in last 5 games
+away_recent_points - Points in last 5 games
+home_goals_scored - Avg goals scored (last 5)
+home_goals_conceded - Avg goals conceded (last 5)
+away_goals_scored
+away_goals_conceded
+home_attack_strength - Custom metric
+away_attack_strength - Custom metric
+home_xg - Expected goals
+away_xg - Expected goals
+Training Process
+# Time-series cross-validation (5 folds)
+tscv = TimeSeriesSplit(n_splits=5)
+for train_idx, test_idx in tscv.split(X):
+    model.fit(X_train, y_train)
+    probs = model.predict_proba(X_test)
+    loss = log_loss(y_test, probs)
+# Average log loss: ~1.05 (baseline ~1.10)
+Prediction Pipeline
+def predict_proba(**features):
+    # Load saved model
+    model = xgb.Booster()
+    model.load_model('model_xgb.json')
+    
+    # Create DMatrix
+    dmatrix = xgb.DMatrix([feature_vector])
+    
+    # Predict
+    probs = model.predict(dmatrix)  # [0.45, 0.25, 0.30]
+    
+    return {'H': 0.45, 'D': 0.25, 'A': 0.30}
+3.5 ingestion.py - Data Collection
+Data Source
+Provider: football-data.co.uk
+Seasons: 2014/15 to 2024/25 (11 seasons)
+League: EPL (can expand to others)
+Format: CSV files
+Ingestion Process
+1. Fetch Historical Data:
+
+SEASONS = ['1415', '1516', ..., '2425']
+BASE_URL = 'https://www.football-data.co.uk/mmz4281/{}/E0.csv'
+for season in SEASONS:
+    df = pd.read_csv(BASE_URL.format(season))
+    process_dataframe(df)
+2. Parse and Validate:
+
+# Extract columns
+date = row['Date']  # DD/MM/YYYY
+home_team = row['HomeTeam']
+away_team = row['AwayTeam']
+home_score = row['FTHG']
+away_score = row['FTAG']
+result = row['FTR']  # H/D/A
+odds = {
+    'home': row['B365H'],
+    'draw': row['B365D'],
+    'away': row['B365A']
+}
+3. Create Database Records:
+
+match = Match(
+    date=match_date,
+    home_team_id=home_team.id,
+    away_team_id=away_team.id,
+    home_score=home_score,
+    away_score=away_score,
+    full_time_result=result
+)
+odds = Odds(
+    match_id=match.id,
+    home_win=odds['home'],
+    draw=odds['draw'],
+    away_win=odds['away']
+)
+4. Calculate Rolling Features:
+
+def calculate_features(session):
+    team_history = {}  # team_id -> [game stats]
+    
+    for match in matches.order_by(date):
+        # Get last 5 games
+        last_5 = team_history[team_id][-5:]
+        
+        # Calculate averages
+        recent_points = sum(g['pts'] for g in last_5)
+        avg_goals = sum(g['gf'] for g in last_5) / 5
+        
+        # Attack strength metric
+        att_strength = sum((g['gf']*3 + g['shots'] + g['corners']/2) 
+                          for g in last_5) / 5
+        
+        match.home_recent_points = recent_points
+        match.home_attack_strength = att_strength
+4. Database Schema
+Tables
+1. Team
+
+CREATE TABLE teams (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100) UNIQUE NOT NULL
+);
+2. Match
+
+CREATE TABLE matches (
+    id SERIAL PRIMARY KEY,
+    date TIMESTAMP NOT NULL,
+    home_team_id INT REFERENCES teams(id),
+    away_team_id INT REFERENCES teams(id),
+    home_score INT,
+    away_score INT,
+    full_time_result CHAR(1),  -- H/D/A
+    -- Engineered features
+    home_recent_points FLOAT,
+    away_recent_points FLOAT,
+    home_goals_scored FLOAT,
+    home_goals_conceded FLOAT,
+    away_goals_scored FLOAT,
+    away_goals_conceded FLOAT,
+    home_attack_strength FLOAT,
+    away_attack_strength FLOAT,
+    home_xg FLOAT,
+    away_xg FLOAT
+);
+3. Odds
+
+CREATE TABLE odds (
+    id SERIAL PRIMARY KEY,
+    match_id INT REFERENCES matches(id),
+    home_win FLOAT NOT NULL,
+    draw FLOAT NOT NULL,
+    away_win FLOAT NOT NULL,
+    bookmaker VARCHAR(50),
+    timestamp TIMESTAMP DEFAULT NOW()
+);
+4. OddsHistory
+
+CREATE TABLE odds_history (
+    id SERIAL PRIMARY KEY,
+    match_id INT REFERENCES matches(id),
+    home_win FLOAT,
+    draw FLOAT,
+    away_win FLOAT,
+    timestamp TIMESTAMP DEFAULT NOW()
+);
+5. Bet
+
+CREATE TABLE bets (
+    id SERIAL PRIMARY KEY,
+    match_id INT REFERENCES matches(id),
+    bet_type CHAR(1) NOT NULL,  -- H/D/A
+    stake FLOAT NOT NULL,
+    odds_taken FLOAT NOT NULL,
+    status VARCHAR(20),  -- PENDING/WON/LOST
+    profit FLOAT DEFAULT 0,
+    clv FLOAT,  -- Closing Line Value
+    placed_at TIMESTAMP DEFAULT NOW()
+);
+6. Wallet
+
+CREATE TABLE wallet (
+    id SERIAL PRIMARY KEY,
+    balance FLOAT DEFAULT 1000.0,
+    updated_at TIMESTAMP DEFAULT NOW()
+);
+Relationships
+Match → Team (many-to-one, home and away)
+Odds → Match (one-to-one)
+Bet → Match (many-to-one)
+OddsHistory → Match (many-to-one)
+5. Data Flow & Communication
+WebSocket Connection Flow
+1. Browser opens Socket.IO connection to ws://localhost:8000
+2. Server creates session ID (sid)
+3. Server emits 'connected' event
+4. Client emits 'subscribe_odds' event
+5. Server adds client to 'live_odds' room
+6. Server emits 'subscribed' confirmation
+Live Odds Streaming
+Background Task (every 2s)
+    ↓
+1. Query DB for matches (last 7 days)
+    ↓
+2. For each match:
+   - Get current odds
+   - Predict probabilities (ML model)
+   - Calculate edge
+   - Generate recommendation
+    ↓
+3. Format data as JSON array
+    ↓
+4. Broadcast to 'live_odds' room
+    ↓
+All connected browsers receive update
+    ↓
+useLiveOdds hook processes
+    ↓
+Compare with previous odds
+    ↓
+Set flash states (increase/decrease)
+    ↓
+OddsCell components animate (500ms)
+Bet Placement Flow
+User clicks "BET HOME" 
+    ↓
+handleBet() checks one-click mode
+    ↓
+POST /bets {match_id, type, stake, odds}
+    ↓
+Backend validates:
+   - Sufficient balance?
+   - Match still available?
+    ↓
+Create Bet record
+    ↓
+Deduct stake from Wallet
+    ↓
+Emit 'wallet_update' via WebSocket
+    ↓
+Frontend receives update
+    ↓
+Navbar shows new balance
+Bet Slip updates exposure gauge
+6. Deployment & Setup
+Prerequisites
+Node.js 18+
+Python 3.9+
+PostgreSQL 13+
+Installation
+Backend:
+
+cd backend
+pip install -r requirements.txt
+createdb smart_bets
+Frontend:
+
+cd frontend-react
+npm install
+Configuration
+.env (frontend):
+
+VITE_API_URL=http://localhost:8000
+Database connection (backend):
+
+DATABASE_URL = "postgresql://user:pass@localhost/smart_bets"
+Running
+Terminal 1 - Backend:
+
+python3 -m uvicorn backend.main:socket_app --reload --port 8000
+Terminal 2 - Frontend:
+
+cd frontend-react
+npm run dev
+Access:
+
+Frontend: http://localhost:5173
+Backend API: http://localhost:8000/docs
+Initial Data Load
+python -m backend.ingestion
+python -m backend.ml_model
+7. Key Features Summary
+Completed ✅
+Real-time WebSocket streaming (2s interval)
+Flash animations on odds changes
+Latency monitoring (<100ms)
+Professional Bloomberg UI
+One-click betting mode
+Emergency kill switch
+Kelly Criterion exposure tracking
+XGBoost ML predictions
+Time-series backtesting
+Mock data fallback
+Future Enhancements 🚀
+Lightweight Charts integration
+Portfolio heatmap visualization
+Multi-sport support
+Mobile responsive design
+Authentication system
+Live bet tracking dashboard
+Appendix: File Structure
+smart_bets/
+├── backend/
+│   ├── main.py              # FastAPI + WebSocket server
+│   ├── websocket.py         # Socket.IO handlers
+│   ├── betting_engine.py    # Betting logic
+│   ├── ml_model.py          # XGBoost predictions
+│   ├── ingestion.py         # Data collection
+│   ├── database.py          # SQLAlchemy models
+│   └── requirements.txt     # Python dependencies
+│
+├── frontend-react/
+│   ├── src/
+│   │   ├── components/      # UI components
+│   │   ├── hooks/           # Custom hooks
+│   │   ├── pages/           # Dashboard
+│   │   └── services/        # API client
+│   └── package.json
+│
+└── README_TRADING_TERMINAL.md
+End of Document

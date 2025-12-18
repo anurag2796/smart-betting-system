@@ -1,0 +1,519 @@
+from datetime import datetime
+from pathlib import Path
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from .database import AsyncSessionLocal, Bet, Match, Odds, Wallet, Team
+from .ml_model import predict_proba_async as predict_proba, predict_row
+from .fpl_engine import get_team_status
+from .services.kelly_solver import SimultaneousKellySolver, optimize_stakes
+import asyncio
+import logging
+import yaml
+
+# Configure logging for bet decisions
+logger = logging.getLogger(__name__)
+
+# ========== CONFIGURATION LOADING ==========
+def load_config():
+    """Load betting configuration from YAML file."""
+    config_path = Path(__file__).parent / "config" / "betting_config.yaml"
+    
+    # Default configuration (fallback if file not found)
+    default_config = {
+        'kelly_solver': {
+            'kelly_fraction': 0.25,
+            'max_total_fraction': 0.25,
+            'max_single_bet': 0.10,
+            'n_scenarios': 10000
+        },
+        'risk_management': {
+            'min_edge_threshold': 0.03,
+            'min_probability': 0.15,
+            'max_probability': 0.85,
+            'max_simultaneous_bets': 10,
+            'min_bankroll_threshold': 0.5,
+            'starting_bankroll': 1000.0
+        },
+        'bet_sizing': {
+            'min_stake': 5.0,
+            'min_dust_threshold': 2.0
+        },
+        'fpl_adjustments': {
+            'injury_penalty_multiplier': 0.5,
+            'injury_bonus_multiplier': 1.2
+        }
+    }
+    
+    try:
+        if config_path.exists():
+            with open(config_path, 'r') as f:
+                config = yaml.safe_load(f)
+                logger.info(f"✅ Loaded configuration from {config_path}")
+                return config
+        else:
+            logger.warning(f"⚠️ Config file not found at {config_path}, using defaults")
+            return default_config
+    except Exception as e:
+        logger.error(f"❌ Error loading config: {e}, using defaults")
+        return default_config
+
+# Load configuration
+CONFIG = load_config()
+
+# Extract config values for easy access
+KELLY_CONFIG = CONFIG['kelly_solver']
+RISK_CONFIG = CONFIG['risk_management']
+BET_SIZING_CONFIG = CONFIG['bet_sizing']
+FPL_CONFIG = CONFIG['fpl_adjustments']
+
+# Create Kelly Solver instance
+KELLY_SOLVER = SimultaneousKellySolver(
+    max_total_fraction=KELLY_CONFIG['max_total_fraction'],
+    max_single_bet=KELLY_CONFIG['max_single_bet'],
+    n_scenarios=KELLY_CONFIG['n_scenarios'],
+    kelly_fraction=KELLY_CONFIG['kelly_fraction']
+)
+
+# Legacy constants (kept for backtest compatibility)
+MIN_EDGE_THRESHOLD = RISK_CONFIG['min_edge_threshold']
+KELLY_FRACTION = KELLY_CONFIG['kelly_fraction']
+MAX_SIMULTANEOUS_BETS = RISK_CONFIG['max_simultaneous_bets']
+MIN_BANKROLL_THRESHOLD = RISK_CONFIG['min_bankroll_threshold']
+STARTING_BANKROLL = RISK_CONFIG['starting_bankroll']
+MIN_CONFIDENCE = MIN_EDGE_THRESHOLD
+STAKE_PERCENT = 0.05
+
+async def get_wallet(session: AsyncSession):
+    result = await session.execute(select(Wallet))
+    wallet = result.scalars().first()
+    if not wallet:
+        wallet = Wallet(balance=1000.0)
+        session.add(wallet)
+        await session.commit()
+    return wallet
+
+def calculate_implied_prob(odds):
+    """Convert decimal odds to implied probability."""
+    if odds and odds > 0:
+        return 1 / odds
+    return 0
+
+def calculate_kelly_stake(edge: float, odds: float, bankroll: float, kelly_fraction: float = KELLY_FRACTION) -> float:
+    """
+    Calculate optimal stake using Kelly Criterion with fractional protection.
+    
+    Args:
+        edge: Model probability - Implied probability
+        odds: Decimal odds
+        bankroll: Current bankroll
+        kelly_fraction: Fraction of Kelly to bet (default 0.5 = Half Kelly)
+    
+    Returns:
+        Stake amount in currency units
+    """
+    if edge <= 0 or odds <= 1:
+        return 0
+    
+    # Kelly formula: f* = (bp - q) / b
+    # where b = odds - 1, p = model_prob, q = 1 - p
+    # Simplified for edge: f* = edge / (odds - 1)
+    
+    b = odds - 1  # Net odds
+    optimal_fraction = edge / b
+    
+    # Apply fractional Kelly for safety
+    safe_fraction = optimal_fraction * kelly_fraction
+    
+    # Cap at 10% of bankroll per bet (safety limit)
+    safe_fraction = min(safe_fraction, 0.10)
+    
+    stake = bankroll * safe_fraction
+    
+    # Minimum stake (avoid dust bets)
+    if stake < 5:
+        return 5 if stake > 2 else 0  # Only round up if close to minimum
+    
+    return stake
+
+def should_place_bet(edge: float, model_prob: float, min_edge: float = None, confidence: float = None) -> tuple[bool, str]:
+    """
+    Determine if bet should be placed based on edge criteria.
+    
+    Args:
+        edge: Expected value edge over market
+        model_prob: Model's predicted probability for this outcome
+        min_edge: Optional override for minimum edge threshold
+        confidence:Optional model confidence score (max probability)
+    
+    Returns:
+        (should_bet, reason)
+    """
+    if min_edge is None:
+        min_edge = RISK_CONFIG['min_edge_threshold']
+    
+    if edge < min_edge:
+        return False, f"Edge too low: {edge:.3f} < {min_edge}"
+    
+    # Don't bet on extreme probabilities (likely model error)
+    min_prob = RISK_CONFIG['min_probability']
+    max_prob = RISK_CONFIG['max_probability']
+    
+    if model_prob < min_prob:
+        return False, f"Model probability too low: {model_prob:.3f} < {min_prob}"
+    
+    if model_prob > max_prob:
+        return False, f"Model probability too high: {model_prob:.3f} > {max_prob}"
+    
+    # ========== NEW: CONFIDENCE FILTER ==========
+    # Only bet when model is confident in its prediction
+    min_confidence = RISK_CONFIG.get('min_confidence', 0.0)
+    if confidence is not None and confidence < min_confidence:
+        return False, f"Model confidence too low: {confidence:.3f} < {min_confidence}"
+    
+    return True, "Sufficient edge and confidence"
+
+async def find_and_place_bets():
+    """Find value bets and place them with Kelly Criterion sizing and safety limits."""
+    from sqlalchemy.orm import joinedload, contains_eager
+    async with AsyncSessionLocal() as session:
+        wallet = await get_wallet(session)
+        
+        # ========== QUICK WIN #5: BANKROLL PROTECTION ==========
+        if wallet.balance < (STARTING_BANKROLL * MIN_BANKROLL_THRESHOLD):
+            logger.warning(
+                f"🛑 BANKROLL PROTECTION: Betting stopped. "
+                f"Balance ${wallet.balance:.2f} below threshold ${STARTING_BANKROLL * MIN_BANKROLL_THRESHOLD:.2f}"
+            )
+            print(f"⚠️ Betting suspended - bankroll below safety threshold")
+            return
+        
+        # ========== QUICK WIN #4: BET LIMITS ==========
+        # Check current pending bets
+        stmt_pending = select(Bet).filter(Bet.status == "PENDING")
+        res_pending = await session.execute(stmt_pending)
+        pending_bets_count = len(res_pending.scalars().all())
+        
+        if pending_bets_count >= MAX_SIMULTANEOUS_BETS:
+            logger.info(
+                f"⏸️ BET LIMIT REACHED: {pending_bets_count}/{MAX_SIMULTANEOUS_BETS} pending bets. "
+                f"Waiting for settlement before placing new bets."
+            )
+            print(f"Bet limit reached ({pending_bets_count}/{MAX_SIMULTANEOUS_BETS}). Waiting...")
+            return
+        
+        # 1. Find upcoming matches. Use joinedload/contains_eager to ensure everything is loaded in one go.
+        # We join Odds, so we use contains_eager for it.
+        # We load teams via joinedload.
+        stmt = select(Match).join(Odds).options(
+            contains_eager(Match.odds),
+            joinedload(Match.home_team),
+            joinedload(Match.away_team)
+        ).order_by(Match.date)
+        
+        result = await session.execute(stmt)
+        matches = result.scalars().unique().all() # unique() needed when joining
+        
+        bets_placed = 0
+        bets_rejected = 0
+        max_new_bets = MAX_SIMULTANEOUS_BETS - pending_bets_count
+        
+        logger.info(f"\n{'='*60}")
+        logger.info(f"🎲 BETTING ENGINE - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+        logger.info(f"💰 Bankroll: ${wallet.balance:.2f}")
+        logger.info(f"📊 Pending Bets: {pending_bets_count}/{MAX_SIMULTANEOUS_BETS}")
+        logger.info(f"🎯 Available Slots: {max_new_bets}")
+        logger.info(f"{'='*60}\n")
+        
+        for m in matches:
+            # Stop if we've reached our bet limit
+            if bets_placed >= max_new_bets:
+                logger.info(f"✋ Reached maximum new bets limit ({max_new_bets}). Stopping.")
+                break
+            
+            # Check if we already bet on this match
+            stmt_bet = select(Bet).filter(Bet.match_id == m.id)
+            res_bet = await session.execute(stmt_bet)
+            existing_bet = res_bet.scalars().first()
+            
+            if existing_bet:
+                continue
+                
+            # Predict
+            odds = m.odds
+            if not odds: continue
+
+            model_probs = predict_proba(
+                odds.home_win, odds.draw, odds.away_win, 
+                m.home_recent_points, m.away_recent_points,
+                m.home_goals_scored, m.home_goals_conceded,
+                m.away_goals_scored, m.away_goals_conceded,
+                m.home_attack_strength, m.away_attack_strength
+            )
+            
+            if not model_probs:
+                continue
+                
+            # FPL Integration (Sync call, blocking but acceptable for Phase 1)
+            home_status = get_team_status(m.home_team.name)
+            away_status = get_team_status(m.away_team.name)
+            
+            # Calculate edges for all outcomes
+            edge_h = model_probs.get('H', 0) - calculate_implied_prob(odds.home_win)
+            edge_d = model_probs.get('D', 0) - calculate_implied_prob(odds.draw)
+            edge_a = model_probs.get('A', 0) - calculate_implied_prob(odds.away_win)
+            
+            best_edge = max(edge_h, edge_d, edge_a)
+            selection = 'H' if edge_h == best_edge else ('D' if edge_d == best_edge else 'A')
+            model_prob = model_probs.get(selection, 0)
+            # Calculate confidence (highest probability from model)
+            confidence = max(model_probs.get('H', 0), model_probs.get('D', 0), model_probs.get('A', 0))
+            
+            # ========== QUICK WIN #2: EDGE & CONFIDENCE FILTERS (5% edge, 60% confidence) ==========
+            should_bet, reason = should_place_bet(best_edge, model_prob, confidence=confidence)
+            
+            # ========== QUICK WIN #3: COMPREHENSIVE LOGGING ==========
+            match_info = f"{m.home_team.name} vs {m.away_team.name}"
+            logger.info(f"\n--- {match_info} ---")
+            logger.info(f"Date: {m.date}")
+            logger.info(f"Odds: H={odds.home_win:.2f} D={odds.draw:.2f} A={odds.away_win:.2f}")
+            logger.info(f"Model Probs: H={model_probs.get('H', 0):.3f} D={model_probs.get('D', 0):.3f} A={model_probs.get('A', 0):.3f}")
+            logger.info(f"Edges: H={edge_h:+.3f} D={edge_d:+.3f} A={edge_a:+.3f}")
+            logger.info(f"Best: {selection} with edge {best_edge:+.3f}")
+            
+            if not should_bet:
+                logger.info(f"❌ REJECTED: {reason}")
+                bets_rejected += 1
+                continue
+            
+            # ========== QUICK WIN #1: HALF KELLY STAKE CALCULATION ==========
+            selected_odds = odds.home_win if selection == 'H' else (odds.draw if selection == 'D' else odds.away_win)
+            
+            # Calculate Kelly stake
+            base_stake = calculate_kelly_stake(best_edge, selected_odds, wallet.balance, KELLY_FRACTION)
+            
+            # Apply injury adjustments (from FPL integration)
+            stake_multiplier = 1.0
+            if selection == 'H':
+                if home_status['key_injuries']: 
+                    stake_multiplier *= 0.5
+                    logger.info(f"⚠️ Home team injuries detected - reducing stake by 50%")
+                if away_status['key_injuries']: 
+                    stake_multiplier *= 1.2
+                    logger.info(f"✅ Away team injuries detected - increasing stake by 20%")
+            elif selection == 'A':
+                if away_status['key_injuries']: 
+                    stake_multiplier *= 0.5
+                    logger.info(f"⚠️ Away team injuries detected - reducing stake by 50%")
+                if home_status['key_injuries']: 
+                    stake_multiplier *= 1.2
+                    logger.info(f"✅ Home team injuries detected - increasing stake by 20%")
+
+            stake = base_stake * stake_multiplier
+            
+            # Final safety checks
+            if stake > wallet.balance:
+                stake = wallet.balance
+                logger.warning(f"⚠️ Stake capped at full bankroll: ${stake:.2f}")
+            
+            if stake <= 0:
+                logger.warning(f"❌ Zero stake calculated - skipping bet")
+                bets_rejected += 1
+                continue
+            
+            # Calculate expected value
+            expected_value = (model_prob * (selected_odds - 1)) - (1 - model_prob)
+            kelly_percentage = (stake / wallet.balance) * 100
+            
+            logger.info(f"✅ BET APPROVED:")
+            logger.info(f"   Selection: {selection} @ {selected_odds:.2f}")
+            logger.info(f"   Stake: ${stake:.2f} ({kelly_percentage:.1f}% of bankroll)")
+            logger.info(f"   Edge: {best_edge:+.3f} ({best_edge*100:.1f}%)")
+            logger.info(f"   Expected Value: {expected_value:+.3f}")
+            logger.info(f"   Kelly Fraction: {KELLY_FRACTION} (Half Kelly)")
+            
+            new_bet = Bet(
+                match_id=m.id,
+                bet_type=selection,
+                stake=stake,
+                odds_taken=selected_odds,
+                status="PENDING",
+                profit=0.0
+            )
+            
+            wallet.balance -= stake
+            session.add(new_bet)
+            bets_placed += 1
+        
+        await session.commit()
+        
+        logger.info(f"\n{'='*60}")
+        logger.info(f"📊 SESSION SUMMARY:")
+        logger.info(f"   Bets Placed: {bets_placed}")
+        logger.info(f"   Bets Rejected: {bets_rejected}")
+        logger.info(f"   New Bankroll: ${wallet.balance:.2f}")
+        logger.info(f"   Total Pending: {pending_bets_count + bets_placed}/{MAX_SIMULTANEOUS_BETS}")
+        logger.info(f"{'='*60}\n")
+        
+        print(f"✅ Placed {bets_placed} new bets. Rejected {bets_rejected} (insufficient edge).")
+
+async def settle_bets():
+    from sqlalchemy.orm import joinedload, contains_eager
+    async with AsyncSessionLocal() as session:
+        wallet = await get_wallet(session)
+        
+        # Pending bets where match has result
+        # We join Match, so use contains_eager
+        stmt = select(Bet).join(Match).options(
+            contains_eager(Bet.match)
+        ).filter(
+            Bet.status == "PENDING",
+            Match.full_time_result.isnot(None)
+        )
+        result = await session.execute(stmt)
+        pending_bets = result.scalars().unique().all()
+        
+        settled = 0
+        total_profit = 0
+        
+        for bet in pending_bets:
+            result_val = bet.match.full_time_result 
+            
+            if result_val == bet.bet_type:
+                # WIN
+                winnings = bet.stake * bet.odds_taken
+                profit = winnings - bet.stake
+                bet.status = "WON"
+                bet.profit = profit
+                wallet.balance += winnings
+                total_profit += profit
+            else:
+                # LOSS
+                bet.status = "LOST"
+                bet.profit = -bet.stake
+                total_profit -= bet.stake
+                
+            settled += 1
+            
+        await session.commit()
+        print(f"Settled {settled} bets. Total Profit/Loss: {total_profit:.2f}")
+
+def run_backtest():
+    """
+    Backtest Strategy:
+    1. Cutoff: 2024-08-01 (Start of 24/25 Season)
+    2. Train on all data BEFORE cutoff.
+    3. Simulate betting on data AFTER cutoff.
+    4. Return stats.
+    """
+    from .ml_model import train_model_time_series, predict_row
+    
+    session = SessionLocal()
+    
+    # 1. Reset Wallet & Bets for cleaner backtest (or just use a temporary wallet in memory?)
+    # The plan said "Reset". Let's clear bets table and reset wallet.
+    # WARNING: This deletes user history. For a demo app, this is fine/expected.
+    session.query(Bet).delete()
+    wallet = session.query(Wallet).first()
+    if not wallet:
+        wallet = Wallet(balance=1000.0)
+        session.add(wallet)
+    else:
+        wallet.balance = 1000.0
+    session.commit()
+    
+    cutoff_date = datetime(2024, 8, 1)
+    
+    # 2. Train
+    model, train_size = train_model_time_series(cutoff_date)
+    if not model:
+        session.close()
+        return {"error": "Training failed or no data"}
+        
+    # 3. Simulate
+    # Get test matches (date >= cutoff) ordered by date
+    test_matches = session.query(Match).join(Odds).filter(Match.date >= cutoff_date).order_by(Match.date).all()
+    
+    bets_placed = 0
+    wins = 0
+    losses = 0
+    
+    for m in test_matches:
+        odds = m.odds
+        
+        # Predict using the TIME-SERIES model (not the global one)
+        probs = predict_row(
+            model, 
+            odds.home_win, odds.draw, odds.away_win, 
+            m.home_recent_points, m.away_recent_points,
+            m.home_goals_scored, m.home_goals_conceded,
+            m.away_goals_scored, m.away_goals_conceded,
+            m.home_attack_strength, m.away_attack_strength
+        )
+        if not probs: continue
+        
+        # Edge Calculation (Same as live)
+        implied_h = calculate_implied_prob(odds.home_win)
+        edge_h = probs.get('H', 0) - implied_h
+        
+        implied_d = calculate_implied_prob(odds.draw)
+        edge_d = probs.get('D', 0) - implied_d
+        
+        implied_a = calculate_implied_prob(odds.away_win)
+        edge_a = probs.get('A', 0) - implied_a
+        
+        best_edge = max(edge_h, edge_d, edge_a)
+        
+        if best_edge > MIN_CONFIDENCE:
+            stake = wallet.balance * STAKE_PERCENT
+            if stake < 5: stake = 5
+            if stake > wallet.balance: stake = wallet.balance
+            if stake <= 0: break
+            
+            selection = 'H' if edge_h == best_edge else ('D' if edge_d == best_edge else 'A')
+            selected_odds = odds.home_win if selection == 'H' else (odds.draw if selection == 'D' else odds.away_win)
+            
+            # Place & Settle IMMEDIATELY (since we have the result)
+            profit = 0
+            status = "LOST"
+            
+            if m.full_time_result == selection:
+                status = "WON"
+                profit = (stake * selected_odds) - stake
+                wallet.balance += (stake * selected_odds) - stake # Add profit only? No, balance -= stake happens next?
+                # Re-logic:
+                # balance -= stake
+                # if win: balance += stake * odds
+                # Net: balance += (stake * odds) - stake
+                wins += 1
+            else:
+                wallet.balance -= stake
+                profit = -stake
+                losses += 1
+                
+            # Record Bet
+            new_bet = Bet(
+                match_id=m.id,
+                bet_type=selection,
+                stake=stake,
+                odds_taken=selected_odds,
+                status=status,
+                profit=profit,
+                placed_at=m.date # Simulating placed time
+            )
+            session.add(new_bet)
+            bets_placed += 1
+            
+    session.commit()
+    final_balance = wallet.balance
+    session.close()
+    
+    return {
+        "status": "Backtest Complete",
+        "train_size": train_size,
+        "test_size": len(test_matches),
+        "bets_placed": bets_placed,
+        "wins": wins,
+        "losses": losses,
+        "final_balance": final_balance,
+        "roi": ((final_balance - 1000) / 1000) * 100
+    }

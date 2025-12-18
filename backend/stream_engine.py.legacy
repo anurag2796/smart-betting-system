@@ -1,0 +1,125 @@
+import asyncio
+import logging
+from datetime import datetime
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+from .database import AsyncSessionLocal, Match, Odds, OddsHistory, Team
+from .live_engine import live_engine
+from .resolution import EntityResolver
+
+logger = logging.getLogger(__name__)
+
+class StreamIngestor:
+    def __init__(self, interval: int = 30):
+        self.interval = interval
+        self.resolver = EntityResolver()
+        self.running = False
+        
+    async def start(self):
+        self.running = True
+        logger.info("Starting Stream Ingestor...")
+        while self.running:
+            try:
+                await self.ingest_cycle()
+            except Exception as e:
+                import traceback
+                print(f"Stream Cycle Error: {e}")
+                traceback.print_exc()
+                logger.error(f"Stream Error: {e}")
+            
+            await asyncio.sleep(self.interval)
+            
+    async def stop(self):
+        self.running = False
+        logger.info("Stopping Stream Ingestor...")
+
+    async def ingest_cycle(self):
+        # 1. Fetch Raw Data
+        raw_matches = await live_engine.fetch_live_odds()
+        
+        async with AsyncSessionLocal() as session:
+            # Load all teams for resolution context
+            res_teams = await session.execute(select(Team))
+            teams_db = res_teams.scalars().all()
+            canonical_names = [t.name for t in teams_db]
+            
+            for m_data in raw_matches:
+                # 2. Resolve Teams
+                home_name = self.resolver.resolve(m_data['home_team'], canonical_names)
+                away_name = self.resolver.resolve(m_data['away_team'], canonical_names)
+                
+                if not home_name or not away_name:
+                    continue
+                    
+                # 3. Find Match in DB
+                h_team = next((t for t in teams_db if t.name == home_name), None)
+                a_team = next((t for t in teams_db if t.name == away_name), None)
+                
+                if not h_team or not a_team: continue
+                
+                stmt_match = select(Match).filter(
+                    Match.home_team_id == h_team.id,
+                    Match.away_team_id == a_team.id,
+                    Match.full_time_result.is_(None)
+                ).options(selectinload(Match.odds))
+                res = await session.execute(stmt_match)
+                match = res.scalars().first()
+                
+                is_new_match = False
+                if not match:
+                    is_new_match = True
+                    # Create new match for LIVE tracking
+                    try:
+                        start_time = datetime.fromisoformat(m_data.get('start_time').replace('Z', '+00:00'))
+                        start_time = start_time.replace(tzinfo=None)
+                    except:
+                        start_time = datetime.utcnow()
+                        
+                    match = Match(
+                        date=start_time,
+                        home_team_id=h_team.id,
+                        away_team_id=a_team.id
+                    )
+                    session.add(match)
+                    await session.flush() # Get ID
+                    logger.info(f"Created new live match: {home_name} vs {away_name} (ID: {match.id})")
+                
+                if match:
+                    # 4. Save to History
+                    try:
+                        h_odd = float(m_data.get('odds_h', 0))
+                        d_odd = float(m_data.get('odds_d', 0))
+                        a_odd = float(m_data.get('odds_a', 0))
+                    except ValueError:
+                        continue
+                        
+                    # Add History Entry
+                    history_entry = OddsHistory(
+                        match_id=match.id,
+                        bookmaker="Avg", 
+                        home_win=h_odd,
+                        draw=d_odd,
+                        away_win=a_odd,
+                        timestamp=datetime.utcnow()
+                    )
+                    session.add(history_entry)
+                    
+                    # 5. Update Current Odds
+                    # For new matches, we skip accessing match.odds to avoid MissingGreenlet (Lazy Load)
+                    if not is_new_match and match.odds:
+                        match.odds.home_win = h_odd
+                        match.odds.draw = d_odd
+                        match.odds.away_win = a_odd
+                        match.odds.updated_at = datetime.utcnow()
+                    else:
+                        new_odds = Odds(
+                            match_id=match.id,
+                            bookmaker="Avg",
+                            home_win=h_odd,
+                            draw=d_odd,
+                            away_win=a_odd
+                        )
+                        session.add(new_odds)
+            
+            await session.commit()
+            logger.info(f"Stream cycle complete. Processed {len(raw_matches)} matches.")

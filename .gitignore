@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+*.egg-info/
+dist/
+build/
+
+# Database
+*.db
+*.sqlite3
+
+# Logs
+logs/
+*.log
+
+# Environment
+.env
+*.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Data
+data/historical/*.csv
+data/raw/
+data/processed/
+
+# Models (keep template, not trained)
+model_xgb.json
+model_pl_specialist.json
+archive/
+
+# Sensitive
+backend/config/*_local.yaml
+API_KEYS.txt
