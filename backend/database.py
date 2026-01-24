@@ -39,12 +39,14 @@ class Team(Base):
 class Match(Base):
     __tablename__ = "matches"
     id = Column(Integer, primary_key=True, index=True)
+    league_id = Column(Integer, index=True, nullable=True) # 39=PL, 140=LaLiga, etc.
     date = Column(DateTime, index=True)
     home_team_id = Column(Integer, ForeignKey("teams.id"))
     away_team_id = Column(Integer, ForeignKey("teams.id"))
     home_score = Column(Integer, nullable=True)
     away_score = Column(Integer, nullable=True)
     full_time_result = Column(String, nullable=True) # H, D, A
+    referee = Column(String, nullable=True) # Referee Name
     
     # Feature Engineering Columns
     home_recent_points = Column(Integer, default=0) # Points in last 5 games
@@ -69,10 +71,51 @@ class Match(Base):
     # Advanced Metrics (Phase 2)
     home_xg = Column(Float, nullable=True) # Expected Goals
     away_xg = Column(Float, nullable=True)
+    
+    # Squad Values (Phase 2 - Player Features)
+    home_squad_value = Column(Float, nullable=True)  # Market value in millions EUR
+    away_squad_value = Column(Float, nullable=True)
+    home_squad_avg_age = Column(Float, nullable=True)  # Average squad age
+    away_squad_avg_age = Column(Float, nullable=True)
+    
+    # Advanced Features (Phase 2.1 - From Historical Data)
+    # Head-to-head
+    h2h_home_wins = Column(Integer, default=0)  # Home team H2H wins (last 5 years)
+    h2h_draws = Column(Integer, default=0)
+    h2h_away_wins = Column(Integer, default=0)
+    h2h_matches = Column(Integer, default=0)
+    h2h_avg_goals = Column(Float, default=0.0)
+    
+    # Venue-specific form (last 3 games)
+    home_home_points = Column(Integer, default=0)  # Home team at home
+    away_away_points = Column(Integer, default=0)  # Away team away
+    
+    # Rest days
+    home_rest_days = Column(Integer, default=7)
+    away_rest_days = Column(Integer, default=7)
+    
+    # Streaks
+    home_win_streak = Column(Integer, default=0)
+    home_loss_streak = Column(Integer, default=0)
+    away_win_streak = Column(Integer, default=0)
+    away_loss_streak = Column(Integer, default=0)
+    
     home_xt = Column(Float, nullable=True) # Expected Threat
     away_xt = Column(Float, nullable=True)
     home_pi_rating = Column(Float, nullable=True)
     away_pi_rating = Column(Float, nullable=True)
+
+    # Phase 3.1: Player Ratings
+    home_avg_rating = Column(Float, nullable=True)
+    away_avg_rating = Column(Float, nullable=True)
+    home_top_player_rating = Column(Float, nullable=True)
+    away_top_player_rating = Column(Float, nullable=True)
+    home_gk_rating = Column(Float, nullable=True)
+    away_gk_rating = Column(Float, nullable=True)
+    
+    # Phase 3.2: Advanced Metrics (Momentum/xT)
+    home_momentum_score = Column(Float, nullable=True)
+    away_momentum_score = Column(Float, nullable=True)
     
     home_team = relationship("Team", foreign_keys=[home_team_id])
     away_team = relationship("Team", foreign_keys=[away_team_id])
@@ -90,6 +133,13 @@ class Odds(Base):
     updated_at = Column(DateTime, default=datetime.utcnow)
     
     match = relationship("Match", back_populates="odds")
+
+
+class Wallet(Base):
+    __tablename__ = "wallets"
+    id = Column(Integer, primary_key=True, index=True)
+    balance = Column(Float, default=10000.0)
+    owner = Column(String, unique=True, default="User")
 
 class OddsHistory(Base):
     __tablename__ = "odds_history"
@@ -113,6 +163,8 @@ class Bet(Base):
     odds_taken = Column(Float)
     status = Column(String, default="PENDING") # PENDING, WON, LOST
     profit = Column(Float, default=0.0)
+    source = Column(String, default="System") # 'System' or 'Manual'
+    settled_at = Column(DateTime, nullable=True)
     
     # CLV Tracking
     closing_odds = Column(Float, nullable=True)
@@ -120,8 +172,30 @@ class Bet(Base):
     
     match = relationship("Match")
 
-class Wallet(Base):
-    __tablename__ = "wallet"
+class ModelVersion(Base):
+    __tablename__ = "model_versions"
     id = Column(Integer, primary_key=True, index=True)
-    balance = Column(Float, default=1000.0)
-    updated_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    model_type = Column(String) # e.g. "xgb_pl_specialist"
+    hyperparameters = Column(String) # JSON string
+    training_dataset_size = Column(Integer)
+    validation_log_loss = Column(Float)
+    
+    feature_importances = relationship("FeatureImportance", back_populates="model_version")
+
+class FeatureImportance(Base):
+    __tablename__ = "feature_importance"
+    id = Column(Integer, primary_key=True, index=True)
+    model_version_id = Column(Integer, ForeignKey("model_versions.id"))
+    feature_name = Column(String)
+    importance_score = Column(Float)
+    
+    model_version = relationship("ModelVersion", back_populates="feature_importances")
+
+class DailyStats(Base):
+    __tablename__ = "daily_stats"
+    date = Column(DateTime, primary_key=True) # Midnight timestamp
+    total_bets = Column(Integer, default=0)
+    daily_profit = Column(Float, default=0.0)
+    bankroll = Column(Float, default=0.0)
+    roi = Column(Float, default=0.0)

@@ -39,7 +39,7 @@ risk_management:
   min_bankroll_threshold: 0.5  # Stop at 50% drawdown
   
   # Starting bankroll for threshold calculations
-  starting_bankroll: 10000.0
+  starting_bankroll: 1000.0
 
 bet_sizing:
   # Minimum bet size in currency units

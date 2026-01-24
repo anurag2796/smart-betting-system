@@ -62,11 +62,22 @@ LEAGUES = {
     }
 }
 
-# API Configuration (from environment variables)
-API_FOOTBALL_KEY = os.getenv('API_FOOTBALL_KEY', 'YOUR_KEY_HERE')
-ODDS_API_KEY = os.getenv('ODDS_API_KEY', 'YOUR_KEY_HERE')
+# API Configuration - load from environment
+API_FOOTBALL_KEY = os.getenv('API_FOOTBALL_KEY')
+ODDS_API_KEY = os.getenv('ODDS_API_KEY')
 
-API_FOOTBALL_BASE = "https://api-football-v1.p.rapidapi.com/v3"
+# Try loading from .env file if not in environment
+if not API_FOOTBALL_KEY or not ODDS_API_KEY:
+    try:
+        from dotenv import load_dotenv
+        load_dotenv()
+        API_FOOTBALL_KEY = os.getenv('API_FOOTBALL_KEY')
+        ODDS_API_KEY = os.getenv('ODDS_API_KEY')
+    except ImportError:
+        logger.warning("python-dotenv not installed. Install with: pip install python-dotenv")
+
+# New API-Football endpoint (moved from RapidAPI to dashboard.api-football.com)
+API_FOOTBALL_BASE = "https://v3.football.api-sports.io"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 
 
@@ -81,14 +92,14 @@ async def fetch_league_matches(league_id: int, season: int = 2024):
     Returns:
         List of match data
     """
-    if API_FOOTBALL_KEY == 'YOUR_KEY_HERE':
-        logger.warning(f"⚠️ API-Football key not configured - skipping league {league_id}")
+    if not API_FOOTBALL_KEY:
+        logger.warning(f"⚠️  API-Football key not configured - skipping league {league_id}")
+        logger.info("Set API_FOOTBALL_KEY environment variable or add to .env file")
         return []
     
     url = f"{API_FOOTBALL_BASE}/fixtures"
     headers = {
-        'X-RapidAPI-Key': API_FOOTBALL_KEY,
-        'X-RapidAPI-Host': 'api-football-v1.p.rapidapi.com'
+        'x-apisports-key': API_FOOTBALL_KEY  # New auth header format
     }
     params = {
         'league': league_id,

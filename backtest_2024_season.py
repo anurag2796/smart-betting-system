@@ -16,7 +16,7 @@ from backend.ml_model import load_training_data
 from datetime import datetime
 
 class RealisticBacktester:
-    def __init__(self, min_edge=0.05, min_confidence=0.60, kelly_fraction=0.25):
+    def __init__(self, min_edge=0.02, min_confidence=0.55, kelly_fraction=0.25):
         self.min_edge = min_edge
         self.min_confidence = min_confidence
         self.kelly_fraction = kelly_fraction
@@ -209,8 +209,8 @@ def run_2024_backtest():
     print("📊 RUNNING BACKTEST WITH ACTUAL BET FILTERS")
     print("="*70)
     print("Filters:")
-    print("  • Minimum edge: 5%")
-    print("  • Minimum confidence: 60%")
+    print("  • Minimum edge: 2%")
+    print("  • Minimum confidence: 55%")
     print("  • Probability range: 20-80%")
     print("  • Kelly fraction: 0.25 (quarter Kelly)")
     print("  • Max bet: 10% of bankroll")

@@ -137,11 +137,16 @@ async def health_check():
 
 @app.get("/wallet")
 async def get_wallet_info(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Wallet))
-    wallet = result.scalars().first()
-    if not wallet:
-        return {"balance": 0}
-    return {"balance": wallet.balance, "updated_at": wallet.updated_at}
+    try:
+        # Default to User wallet
+        result = await db.execute(select(Wallet).where(Wallet.owner == "User"))
+        wallet = result.scalars().first()
+        if not wallet:
+             return {"balance": 0.0}
+        return {"balance": wallet.balance}
+    except Exception as e:
+        logger.error(f"Error fetching wallet: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/odds-history/{match_id}")
 async def get_odds_history(match_id: int, db: AsyncSession = Depends(get_db)):
@@ -159,13 +164,17 @@ async def get_odds_history(match_id: int, db: AsyncSession = Depends(get_db)):
     } for h in history]
 
 @app.get("/bets")
-async def get_bets(limit: int = 50, db: AsyncSession = Depends(get_db)):
+async def get_bets(limit: int = 50, source: str = None, db: AsyncSession = Depends(get_db)):
     from sqlalchemy.orm import selectinload
+    from .cashout import calculate_cashout_value
     stmt = select(Bet).options(
         selectinload(Bet.match).selectinload(Match.home_team),
         selectinload(Bet.match).selectinload(Match.away_team)
     ).order_by(Bet.id.desc()).limit(limit)
     
+    if source:
+        stmt = stmt.filter(Bet.source == source)
+        
     result = await db.execute(stmt)
     bets = result.scalars().all()
 
@@ -183,7 +192,9 @@ async def get_bets(limit: int = 50, db: AsyncSession = Depends(get_db)):
             "status": b.status,
             "profit": b.profit,
             "clv": b.clv,
-            "date": b.match.date
+            "date": b.match.date,
+            "source": b.source or "System",
+            "cashout_value": calculate_cashout_value(b.stake, b.odds_taken, b.bet_type, b.match.date) if b.status == 'PENDING' else 0
         })
     return data
 
@@ -208,6 +219,128 @@ async def get_stats(db: AsyncSession = Depends(get_db)):
         "win_rate": (wins / total_bets) if total_bets > 0 else 0,
         "avg_clv": float(avg_clv)
     }
+
+@app.get("/stats/history")
+async def get_stats_history(limit: int = 30, db: AsyncSession = Depends(get_db)):
+    """Get daily stats history for charting"""
+    from .database import DailyStats
+    result = await db.execute(
+        select(DailyStats).order_by(DailyStats.date.asc()).limit(limit)
+    )
+    stats = result.scalars().all()
+    return [{
+        "date": s.date.strftime("%Y-%m-%d"),
+        "profit": s.daily_profit,
+        "roi": s.roi,
+        "bankroll": s.bankroll,
+        "bets": s.total_bets
+    } for s in stats]
+
+@app.get("/models/latest")
+async def get_latest_model(db: AsyncSession = Depends(get_db)):
+    """Get latest model training info"""
+    from .database import ModelVersion
+    result = await db.execute(
+        select(ModelVersion).order_by(ModelVersion.created_at.desc()).limit(1)
+    )
+    model = result.scalars().first()
+    if not model:
+        return {}
+        
+    return {
+        "id": model.id,
+        "created_at": model.created_at,
+        "type": model.model_type,
+        "log_loss": model.validation_log_loss,
+        "training_size": model.training_dataset_size
+    }
+
+@app.get("/analytics/features")
+async def get_feature_importance(db: AsyncSession = Depends(get_db)):
+    """Get feature importance for the latest model"""
+    from .database import ModelVersion, FeatureImportance
+    
+    # Get latest model
+    res_model = await db.execute(
+        select(ModelVersion).order_by(ModelVersion.created_at.desc()).limit(1)
+    )
+    model = res_model.scalars().first()
+    if not model:
+        return []
+        
+    # Get features
+    res_features = await db.execute(
+        select(FeatureImportance)
+        .where(FeatureImportance.model_version_id == model.id)
+        .order_by(FeatureImportance.importance_score.desc())
+        .limit(20)
+    )
+    features = res_features.scalars().all()
+    
+    return [{
+        "name": f.feature_name,
+        "score": f.importance_score
+    } for f in features]
+
+@app.get("/analytics/roi-rolling")
+async def get_rolling_roi(window: int = 10, db: AsyncSession = Depends(get_db)):
+    """Calculate rolling ROI over the last N bets"""
+    from sqlalchemy.orm import selectinload
+    stmt = select(Bet).join(Match).options(selectinload(Bet.match)).filter(Bet.status.in_(['WON', 'LOST'])).order_by(Match.date.asc())
+    result = await db.execute(stmt)
+    bets = result.scalars().all()
+    
+    data = []
+    points = []
+    
+    # Simple rolling window
+    for i, bet in enumerate(bets):
+        # Add to window
+        points.append(bet)
+        if len(points) > window:
+            points.pop(0)
+            
+        # Calculate stats for current window
+        total_stake = sum(b.stake for b in points)
+        total_profit = sum(b.profit for b in points)
+        
+        if total_stake > 0:
+            roi = (total_profit / total_stake) * 100
+            data.append({
+                "bet_id": bet.id,
+                "date": bet.match.date.strftime("%Y-%m-%d"),
+                "roi": roi
+            })
+            
+    return data
+
+@app.get("/analytics/performance-by-odds")
+async def get_performance_by_odds(db: AsyncSession = Depends(get_db)):
+    """Group performance by odds buckets"""
+    stmt = select(Bet).filter(Bet.status.in_(['WON', 'LOST']))
+    result = await db.execute(stmt)
+    bets = result.scalars().all()
+    
+    buckets = {
+        "1.0-1.5": {"total": 0, "wins": 0, "profit": 0},
+        "1.5-2.0": {"total": 0, "wins": 0, "profit": 0},
+        "2.0-3.0": {"total": 0, "wins": 0, "profit": 0},
+        "3.0+":    {"total": 0, "wins": 0, "profit": 0},
+    }
+    
+    for b in bets:
+        odds = b.odds_taken
+        key = "3.0+"
+        if odds < 1.5: key = "1.0-1.5"
+        elif odds < 2.0: key = "1.5-2.0"
+        elif odds < 3.0: key = "2.0-3.0"
+        
+        buckets[key]["total"] += 1
+        buckets[key]["profit"] += b.profit
+        if b.status == "WON":
+            buckets[key]["wins"] += 1
+            
+    return [{"range": k, **v} for k, v in buckets.items()]
 
 @app.get("/matches")
 async def get_matches(db: AsyncSession = Depends(get_db)):
@@ -246,6 +379,260 @@ async def get_matches(db: AsyncSession = Depends(get_db)):
         })
     
     return data
+
+@app.get("/matches/today")
+async def get_matches_today(db: AsyncSession = Depends(get_db)):
+    """Get matches for today and next 3 days"""
+    from datetime import datetime, timedelta
+    from sqlalchemy.orm import selectinload
+    
+    # Start of today
+    now = datetime.now()
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_date = today_start + timedelta(days=4) # Today + 3 days
+    
+    stmt = select(Match).options(
+        selectinload(Match.home_team),
+        selectinload(Match.away_team),
+        selectinload(Match.odds)
+    ).where(
+        Match.date >= today_start,
+        Match.date < end_date,
+        Match.league_id.isnot(None)  # Only show matches with valid league_id
+    ).order_by(Match.date.asc()).limit(100)
+    
+    result = await db.execute(stmt)
+    matches = result.scalars().all()
+    
+    data = []
+    for m in matches:
+        home_name = m.home_team.name if m.home_team else "Unknown"
+        away_name = m.away_team.name if m.away_team else "Unknown"
+        
+        data.append({
+            "id": m.id,
+            "date": m.date.isoformat(),
+            "home_team": home_name,
+            "away_team": away_name,
+            "league_id": m.league_id,
+            "odds": {
+                "home": m.odds.home_win if m.odds else None,
+                "draw": m.odds.draw if m.odds else None,
+                "away": m.odds.away_win if m.odds else None
+            }
+        })
+    return data
+
+from pydantic import BaseModel
+
+class ManualBetRequest(BaseModel):
+    match_id: int
+    selection: str # 'H', 'D', 'A'
+    stake: float
+    odds: float
+
+@app.post("/bets/manual")
+async def place_manual_bet(bet_req: ManualBetRequest, db: AsyncSession = Depends(get_db)):
+    """Place a manual bet"""
+    from datetime import datetime
+    
+    # 1. Check Balance
+    res_wallet = await db.execute(select(Wallet).where(Wallet.owner == "User"))
+    wallet = res_wallet.scalars().first()
+    
+    if not wallet:
+        # Create if missing (lazy init for safety)
+        wallet = Wallet(balance=10000.0, owner="User")
+        db.add(wallet)
+        await db.commit() # ensure ID
+        await db.refresh(wallet)
+        
+    if wallet.balance < bet_req.stake:
+         raise HTTPException(status_code=400, detail=f"Insufficient funds. Balance: {wallet.balance}")
+
+    # 2. Place Bet
+    new_bet = Bet(
+        match_id=bet_req.match_id,
+        bet_type=bet_req.selection,
+        stake=bet_req.stake,
+        odds_taken=bet_req.odds,
+        status="PENDING",
+        source="Manual",
+        placed_at=datetime.utcnow(),
+    )
+    
+    db.add(new_bet)
+    
+    # 3. Deduct Balance
+    wallet.balance -= bet_req.stake
+    
+    await db.commit()
+    await db.refresh(new_bet)
+    
+    return {"status": "success", "bet_id": new_bet.id, "new_balance": wallet.balance}
+
+@app.post("/bets/{bet_id}/cashout")
+async def cashout_bet(bet_id: int, db: AsyncSession = Depends(get_db)):
+    """Cashout a bet dynamically"""
+    from datetime import datetime
+    from sqlalchemy.orm import selectinload
+    from .cashout import calculate_cashout_value
+    
+    # 1. Get Bet with Match info
+    stmt = select(Bet).options(selectinload(Bet.match)).where(Bet.id == bet_id)
+    res = await db.execute(stmt)
+    bet = res.scalars().first()
+    
+    if not bet:
+        raise HTTPException(status_code=404, detail="Bet not found")
+        
+    if bet.status != "PENDING":
+        raise HTTPException(status_code=400, detail="Bet is already settled or cashed out")
+        
+    # 2. Calculate Value
+    value = calculate_cashout_value(bet.stake, bet.odds_taken, bet.bet_type, bet.match.date)
+    
+    # 3. Update Wallet
+    # Assuming User wallet if Manual, System if System. 
+    # Logic: Owner matches source? 
+    # For now, simplistic: Manual -> User, System -> System
+    owner = "User" if bet.source == "Manual" else "System"
+    
+    res_wallet = await db.execute(select(Wallet).where(Wallet.owner == owner))
+    wallet = res_wallet.scalars().first()
+    
+    if wallet:
+        wallet.balance += value
+        
+    # 4. Update Bet
+    bet.status = "CASHOUT"
+    bet.profit = value - bet.stake # Net profit (usually negative if early cashout)
+    bet.settled_at = datetime.utcnow()
+    
+    await db.commit()
+    
+    return {"status": "success", "cashout_value": value, "new_balance": wallet.balance if wallet else 0}
+
+@app.post("/bets/{bet_id}/cancel")
+async def cancel_bet(bet_id: int, db: AsyncSession = Depends(get_db)):
+    """Cancel a bet before match starts (Full Refund)"""
+    from datetime import datetime
+    
+    bet = await db.get(Bet, bet_id)
+    if not bet:
+         raise HTTPException(status_code=404, detail="Bet not found")
+         
+    if bet.status != "PENDING":
+        raise HTTPException(status_code=400, detail="Cannot cancel settled bet")
+    
+    # Refund
+    owner = "User" if bet.source == "Manual" else "System"
+    res_wallet = await db.execute(select(Wallet).where(Wallet.owner == owner))
+    wallet = res_wallet.scalars().first()
+    
+    if wallet:
+        wallet.balance += bet.stake
+        
+    bet.status = "CANCELLED"
+    bet.settled_at = datetime.utcnow()
+    await db.commit()
+    
+    return {"status": "success", "refund": bet.stake, "new_balance": wallet.balance if wallet else 0}
+
+@app.get("/passbook")
+async def get_passbook(owner: str = "User", db: AsyncSession = Depends(get_db)):
+    """Get betting ledger (Passbook) for a specific owner"""
+    from datetime import datetime
+    
+    # 1. Get Wallet
+    res_wallet = await db.execute(select(Wallet).where(Wallet.owner == owner))
+    wallet = res_wallet.scalars().first()
+    if not wallet:
+        return []
+        
+    # 2. Get All Bets for Owner
+    # Map Owner to Source for filtering
+    # User -> Manual, System -> System
+    source = "Manual" if owner == "User" else "System"
+    
+    stmt = select(Bet).filter(Bet.source == source).order_by(Bet.placed_at.asc())
+    result = await db.execute(stmt)
+    bets = result.scalars().all()
+    
+    ledger = []
+    
+    # Initial Deposit
+    running_balance = 10000.0 # Starting seed
+    ledger.append({
+        "date": "2024-01-01T00:00:00", # Arbitrary start
+        "description": "Initial Deposit",
+        "debit": 0,
+        "credit": 10000.0,
+        "balance": 10000.0
+    })
+    
+    # Process Bets chronologically
+    # We need to interleave Placed (Debit) and Settled (Credit) events
+    events = []
+    
+    for b in bets:
+        # Debit Event (Placed)
+        events.append({
+            "time": b.placed_at,
+            "type": "DEBIT",
+            "amount": b.stake,
+            "description": f"Bet Placed: {b.bet_type} (ID: {b.id})"
+        })
+        
+        # Credit Event (Settled)
+        if b.status in ["WON", "CASHOUT", "CANCELLED"]:
+            payout = 0
+            if b.status == "WON":
+                payout = b.stake * b.odds_taken
+            elif b.status == "CASHOUT":
+                payout = b.stake + b.profit # Profit is net, so Stake + Net = Total Return
+            elif b.status == "CANCELLED":
+                payout = b.stake
+                
+            settled_time = b.settled_at
+            if not settled_time:
+                # Fallback for old bets: match date + 2 hours
+                # Or just placed_at + 2 hours if match not loaded options
+                # Let's assume match date is available if eager loaded, else heuristic
+                settled_time = b.placed_at # Weak fallback
+            
+            events.append({
+                "time": settled_time,
+                "type": "CREDIT",
+                "amount": payout,
+                "description": f"Bet Settled: {b.status} (ID: {b.id})"
+            })
+            
+    # Sort by time
+    events.sort(key=lambda x: x["time"])
+    
+    # Build Ledger
+    for e in events:
+        if e["type"] == "DEBIT":
+            running_balance -= e["amount"]
+            ledger.append({
+                "date": e["time"].isoformat(),
+                "description": e["description"],
+                "debit": e["amount"],
+                "credit": 0,
+                "balance": running_balance
+            })
+        else:
+            running_balance += e["amount"]
+            ledger.append({
+                "date": e["time"].isoformat(),
+                "description": e["description"],
+                "debit": 0,
+                "credit": e["amount"],
+                "balance": running_balance
+            })
+            
+    return ledger.reverse() or ledger # Show newest first
 
 @app.get("/live-odds")
 async def get_live_odds(db: AsyncSession = Depends(get_db)):

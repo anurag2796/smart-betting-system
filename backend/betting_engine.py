@@ -6,6 +6,8 @@ from .database import AsyncSessionLocal, Bet, Match, Odds, Wallet, Team
 from .ml_model import predict_proba_async as predict_proba, predict_row
 from .fpl_engine import get_team_status
 from .services.kelly_solver import SimultaneousKellySolver, optimize_stakes
+from .betting.value_scorer import ValueScorer
+import numpy as np
 import asyncio
 import logging
 import yaml
@@ -83,6 +85,15 @@ STARTING_BANKROLL = RISK_CONFIG['starting_bankroll']
 MIN_CONFIDENCE = MIN_EDGE_THRESHOLD
 STAKE_PERCENT = 0.05
 
+# Initialize Value Scorer
+scorer = ValueScorer(
+    edge_weight=0.35, 
+    confidence_weight=0.25, 
+    consistency_weight=0.20,
+    h2h_weight=0.10,
+    odds_value_weight=0.10
+)
+
 async def get_wallet(session: AsyncSession):
     result = await session.execute(select(Wallet))
     wallet = result.scalars().first()
@@ -124,8 +135,8 @@ def calculate_kelly_stake(edge: float, odds: float, bankroll: float, kelly_fract
     # Apply fractional Kelly for safety
     safe_fraction = optimal_fraction * kelly_fraction
     
-    # Cap at 10% of bankroll per bet (safety limit)
-    safe_fraction = min(safe_fraction, 0.10)
+    # Cap at 5% of bankroll per bet (Phase 5 Safety)
+    safe_fraction = min(safe_fraction, 0.05)
     
     stake = bankroll * safe_fraction
     
@@ -186,6 +197,32 @@ async def find_and_place_bets():
             )
             print(f"⚠️ Betting suspended - bankroll below safety threshold")
             return
+            
+        # ========== QUICK WIN #6: DAILY LOSS LIMIT (NEW PHASE 5) ==========
+        # Check today's loss
+        from sqlalchemy import func
+        from datetime import date, time
+        today_start = datetime.combine(date.today(), time.min)
+        
+        # Calculate daily P&L from DailyStats if available, or calc raw
+        # Using raw Bet table for immediate safety
+        stmt_daily_pl = select(func.sum(Bet.profit)).where(
+            Bet.updated_at >= today_start,
+            Bet.status.in_(['WON', 'LOST'])
+        )
+        res_daily_pl = await session.execute(stmt_daily_pl)
+        daily_pl = res_daily_pl.scalar() or 0.0
+        
+        MAX_DAILY_LOSS = wallet.balance * 0.05 # 5% of CURRENT bankroll
+        
+        if daily_pl < -MAX_DAILY_LOSS:
+             logger.warning(
+                f"🛑 DAILY STOP LOSS TRIGGERED: Loss ${abs(daily_pl):.2f} > Limit ${MAX_DAILY_LOSS:.2f}. "
+                f"Stopping for the day."
+            )
+             print(f"🛑 STOPS LOSS TRIGGERED: Daily loss ${abs(daily_pl):.2f}")
+             return
+
         
         # ========== QUICK WIN #4: BET LIMITS ==========
         # Check current pending bets
@@ -201,14 +238,15 @@ async def find_and_place_bets():
             print(f"Bet limit reached ({pending_bets_count}/{MAX_SIMULTANEOUS_BETS}). Waiting...")
             return
         
-        # 1. Find upcoming matches. Use joinedload/contains_eager to ensure everything is loaded in one go.
+        # 1. Find upcoming matches (LIVE MODE: Only matches in the future)
         # We join Odds, so we use contains_eager for it.
         # We load teams via joinedload.
+        now = datetime.now()
         stmt = select(Match).join(Odds).options(
             contains_eager(Match.odds),
             joinedload(Match.home_team),
             joinedload(Match.away_team)
-        ).order_by(Match.date)
+        ).filter(Match.date > now).order_by(Match.date.asc()) # Closest matches first
         
         result = await session.execute(stmt)
         matches = result.scalars().unique().all() # unique() needed when joining
@@ -242,12 +280,39 @@ async def find_and_place_bets():
             odds = m.odds
             if not odds: continue
 
+            # Predict using all available features
             model_probs = predict_proba(
-                odds.home_win, odds.draw, odds.away_win, 
-                m.home_recent_points, m.away_recent_points,
-                m.home_goals_scored, m.home_goals_conceded,
-                m.away_goals_scored, m.away_goals_conceded,
-                m.home_attack_strength, m.away_attack_strength
+                odds.home_win, odds.draw, odds.away_win,
+                # Base features
+                home_recent_points=m.home_recent_points, 
+                away_recent_points=m.away_recent_points,
+                home_goals_scored=m.home_goals_scored, 
+                home_goals_conceded=m.home_goals_conceded,
+                away_goals_scored=m.away_goals_scored, 
+                away_goals_conceded=m.away_goals_conceded,
+                home_attack_strength=m.home_attack_strength, 
+                away_attack_strength=m.away_attack_strength,
+                home_xg=m.home_xg or 0,
+                away_xg=m.away_xg or 0,
+                # Squad values
+                home_squad_value=m.home_squad_value or 300.0,
+                away_squad_value=m.away_squad_value or 300.0,
+                home_squad_avg_age=m.home_squad_avg_age or 26.5,
+                away_squad_avg_age=m.away_squad_avg_age or 26.5,
+                # Advanced features
+                h2h_home_wins=m.h2h_home_wins,
+                h2h_draws=m.h2h_draws,
+                h2h_away_wins=m.h2h_away_wins,
+                h2h_matches=m.h2h_matches,
+                h2h_avg_goals=m.h2h_avg_goals,
+                home_home_points=m.home_home_points,
+                away_away_points=m.away_away_points,
+                home_rest_days=m.home_rest_days,
+                away_rest_days=m.away_rest_days,
+                home_win_streak=m.home_win_streak,
+                home_loss_streak=m.home_loss_streak,
+                away_win_streak=m.away_win_streak,
+                away_loss_streak=m.away_loss_streak
             )
             
             if not model_probs:
@@ -268,8 +333,62 @@ async def find_and_place_bets():
             # Calculate confidence (highest probability from model)
             confidence = max(model_probs.get('H', 0), model_probs.get('D', 0), model_probs.get('A', 0))
             
-            # ========== QUICK WIN #2: EDGE & CONFIDENCE FILTERS (5% edge, 60% confidence) ==========
-            should_bet, reason = should_place_bet(best_edge, model_prob, confidence=confidence)
+            # ========== BETTER BET SELECTION: MULTI-FACTOR SCORING ==========
+            
+            # Prepare data for ValueScorer
+            
+            # 1. H2H Record
+            h2h_record = {
+                'wins': m.h2h_home_wins,
+                'draws': m.h2h_draws,
+                'losses': m.h2h_away_wins,
+                'total': m.h2h_matches
+            }
+            if selection == 'A':
+                # Flip for away team perspective
+                h2h_record = {
+                    'wins': m.h2h_away_wins,
+                    'draws': m.h2h_draws,
+                    'losses': m.h2h_home_wins,
+                    'total': m.h2h_matches
+                }
+            
+            # 2. Recent Points & Streak
+            recent_points = m.home_recent_points if selection == 'H' else (m.away_recent_points if selection == 'A' else (m.home_recent_points + m.away_recent_points)//2)
+            
+            streak_length = 0
+            if selection == 'H':
+                streak_length = m.home_win_streak
+            elif selection == 'A':
+                streak_length = m.away_win_streak
+            else:
+                 # For draw, maybe sum of both having draw streaks? Or low variance?
+                 # Simplifying: use average streak of not losing
+                 streak_length = 0 
+            
+            # 3. Market Probability
+            selected_odds = odds.home_win if selection == 'H' else (odds.draw if selection == 'D' else odds.away_win)
+            market_prob = calculate_implied_prob(selected_odds)
+            
+            # 4. Probabilities array
+            probs_array = np.array([model_probs.get('H', 0), model_probs.get('D', 0), model_probs.get('A', 0)])
+            
+            # Calculate Score
+            score_result = scorer.calculate_value_score(
+                model_prob=model_prob,
+                market_prob=market_prob,
+                probabilities=probs_array,
+                recent_points=recent_points,
+                streak_length=streak_length,
+                h2h_record=h2h_record,
+                odds=selected_odds
+            )
+            
+            value_score = score_result['overall_score']
+            components = score_result['components']
+            
+            should_bet = scorer.should_place_bet(value_score, min_threshold=0.45)
+            reason = f"Score {value_score:.2f} (Edge: {components['edge']:.2f}, Conf: {components['confidence']:.2f}, Form: {components['consistency']:.2f})"
             
             # ========== QUICK WIN #3: COMPREHENSIVE LOGGING ==========
             match_info = f"{m.home_team.name} vs {m.away_team.name}"
@@ -280,8 +399,12 @@ async def find_and_place_bets():
             logger.info(f"Edges: H={edge_h:+.3f} D={edge_d:+.3f} A={edge_a:+.3f}")
             logger.info(f"Best: {selection} with edge {best_edge:+.3f}")
             
+            # Log Value Score details
+            logger.info(f"💎 Value Score: {value_score:.3f} ({score_result['recommendation'].upper()})")
+            logger.info(f"   Edge: {components['edge']:.2f} | Conf: {components['confidence']:.2f} | Form: {components['consistency']:.2f} | H2H: {components['h2h']:.2f} | Odds: {components['odds_value']:.2f}")
+
             if not should_bet:
-                logger.info(f"❌ REJECTED: {reason}")
+                logger.info(f"❌ REJECTED: Score too low (<0.45)")
                 bets_rejected += 1
                 continue
             
