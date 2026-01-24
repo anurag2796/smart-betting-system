@@ -27,26 +27,27 @@ def train_pl_specialist():
     print(f"Total matches in database: {len(X):,}")
     print()
     
-    # Filter for Premier League only
-    # Note: We don't have league info in features, so we'll use the database directly
-    from backend.database import SyncSessionLocal, Match
-    from sqlalchemy import select
+    # Filter for Premier League only (League ID 39)
+    print("Filtering for Premier League (ID: 39)...")
     
-    session = SyncSessionLocal()
+    if 'league_id' in X.columns:
+        pl_mask = X['league_id'] == 39
+        
+        # Verify we found matches
+        if pl_mask.sum() == 0:
+            print("⚠️ Warning: No PL matches found with league_id=39")
+            # Fallback to date heuristic for safety? 
+            # No, we just backfilled. If 0, something is wrong with backfill or load.
+            print("   Check if backfill_league_ids.py ran successfully")
+    else:
+        print("⚠️ Error: league_id not in features! Update load_training_data first.")
+        return
     
-    # Get PL match IDs (you'll need to add league tracking to Match model)
-    # For now, use date range heuristic: PL data is older (original data)
-    # Better: add league_id to Match model
-    
-    # Temporary: Use matches before we added multi-league (around Aug 2024)
-    # This is a hack - ideally filter by actual league_id
-    pl_mask = dates < pd.to_datetime('2024-08-01')
-    
-    X_pl = X[pl_mask]
+    X_pl = X[pl_mask].drop(columns=['league_id']) # Drop id before training
     y_pl = y[pl_mask]
     dates_pl = dates[pl_mask]
     
-    session.close()
+
     
     print(f"Premier League matches: {len(X_pl):,}")
     print(f"Date range: {dates_pl.min()} to {dates_pl.max()}")
@@ -73,19 +74,25 @@ def train_pl_specialist():
         dval = xgb.DMatrix(X_val, label=y_val)
         
         params = {
-            'max_depth': 4,
-            'eta': 0.1,
+            'max_depth': 8,
+            'eta': 0.037,
             'objective': 'multi:softprob',
             'num_class': 3,
             'eval_metric': 'mlogloss',
             'tree_method': 'hist',
+            'min_child_weight': 3,
+            'subsample': 0.710,
+            'colsample_bytree': 0.766,
+            'gamma': 0.468,
+            'lambda': 0.051,
+            'alpha': 0.205,
             'use_label_encoder': False
         }
         
         model = xgb.train(
             params,
             dtrain,
-            num_boost_round=100,
+            num_boost_round=500,
             evals=[(dval, 'val')],
             verbose_eval=False
         )
@@ -108,7 +115,7 @@ def train_pl_specialist():
     final_model = xgb.train(
         params,
         dtrain_final,
-        num_boost_round=100,
+        num_boost_round=500,
         verbose_eval=False
     )
     
@@ -117,6 +124,49 @@ def train_pl_specialist():
     final_model.save_model(model_path)
     
     print(f"✅ Model saved to: {model_path}")
+    
+    # --- ANALYTICS LOGGING ---
+    print("\n📝 Logging training run to database...")
+    from backend.database import SyncSessionLocal, ModelVersion, FeatureImportance
+    import json
+    
+    session = SyncSessionLocal()
+    try:
+        # Get feature importance
+        fscore = final_model.get_score(importance_type='gain')
+        # Map back to feature names? XGB use f0, f1... unless feature_names set.
+        # We didn't set feature_names on DMatrix explicitly in final train (X_pl has columns though).
+        # Let's map manually to be safe or rely on XGB feature names if available.
+        # Actually, X_pl is DataFrame, so feature names are preserved.
+        
+        # Create Version
+        version = ModelVersion(
+            model_type="xgb_pl_specialist",
+            hyperparameters=json.dumps(params),
+            training_dataset_size=len(X_pl),
+            validation_log_loss=float(np.mean(log_losses))
+        )
+        session.add(version)
+        session.commit()
+        
+        # Create Feature Importances
+        # Note: get_score returns dict {feature_name: score}
+        for fname, score in fscore.items():
+            fi = FeatureImportance(
+                model_version_id=version.id,
+                feature_name=fname,
+                importance_score=float(score)
+            )
+            session.add(fi)
+        
+        session.commit()
+        print(f"✅ Logged Model Version ID: {version.id}")
+        
+    except Exception as e:
+        print(f"⚠️ Error logging to DB: {e}")
+    finally:
+        session.close()
+    
     print()
     print("="*70)
     print("📊 MODEL SUMMARY")
