@@ -95,6 +95,11 @@ async def parse_csv_file(filepath):
                 if result_code not in ['H', 'D', 'A']:
                     result_code = None
                 
+                # Extract Referee
+                referee = str(row.get('Referee', '')).strip()
+                if not referee or referee == 'nan':
+                    referee = None
+                
                 # Extract odds (Bet365 as primary, fallback to others)
                 home_odds = row.get('B365H') or row.get('BWH') or row.get('PSH')
                 draw_odds = row.get('B365D') or row.get('BWD') or row.get('PSD')
@@ -118,6 +123,7 @@ async def parse_csv_file(filepath):
                     'away_team': away_team,
                     'date': match_date,
                     'result': result_code,
+                    'referee': referee,
                     'league': league_info['name'],
                     'league_id': league_info['id'],
                     'country': league_info['country'],
@@ -182,6 +188,8 @@ async def import_matches(matches_data):
                     away_team_id=away_team.id,
                     date=match['date'],
                     full_time_result=match['result'],
+                    referee=match['referee'],
+                    league_id=match['league_id'],
                     # Set default stats (can be updated later)
                     home_recent_points=0,
                     away_recent_points=0,
