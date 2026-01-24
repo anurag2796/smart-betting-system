@@ -18,43 +18,30 @@ logger = logging.getLogger(__name__)
 # ========== CONFIGURATION LOADING ==========
 def load_config():
     """Load betting configuration from YAML file."""
-    config_path = Path(__file__).parent / "config" / "betting_config.yaml"
+    base_config_path = Path(__file__).parent / "config" / "betting_config.yaml"
+    local_config_path = Path(__file__).parent / "config" / "betting_config.local.yaml"
     
-    # Default configuration (fallback if file not found)
-    default_config = {
-        'kelly_solver': {
-            'kelly_fraction': 0.25,
-            'max_total_fraction': 0.25,
-            'max_single_bet': 0.10,
-            'n_scenarios': 10000
-        },
-        'risk_management': {
-            'min_edge_threshold': 0.03,
-            'min_probability': 0.15,
-            'max_probability': 0.85,
-            'max_simultaneous_bets': 10,
-            'min_bankroll_threshold': 0.5,
-            'starting_bankroll': 1000.0
-        },
-        'bet_sizing': {
-            'min_stake': 5.0,
-            'min_dust_threshold': 2.0
-        },
-        'fpl_adjustments': {
-            'injury_penalty_multiplier': 0.5,
-            'injury_bonus_multiplier': 1.2
-        }
-    }
+    config = {}
     
+    # Load base config
     try:
-        if config_path.exists():
-            with open(config_path, 'r') as f:
+        if base_config_path.exists():
+            with open(base_config_path, 'r') as f:
                 config = yaml.safe_load(f)
-                logger.info(f"✅ Loaded configuration from {config_path}")
-                return config
+                logger.info(f"✅ Loaded base configuration from {base_config_path}")
         else:
-            logger.warning(f"⚠️ Config file not found at {config_path}, using defaults")
+            logger.warning(f"⚠️ Base config file not found at {base_config_path}, using defaults")
             return default_config
+            
+        # Load local override
+        if local_config_path.exists():
+            with open(local_config_path, 'r') as f:
+                local_config = yaml.safe_load(f)
+                # Deep merge simple (top level)
+                config.update(local_config)
+                logger.info(f"✅ Loaded LOCAL configuration override from {local_config_path}")
+                
+        return config
     except Exception as e:
         logger.error(f"❌ Error loading config: {e}, using defaults")
         return default_config
@@ -207,7 +194,7 @@ async def find_and_place_bets():
         # Calculate daily P&L from DailyStats if available, or calc raw
         # Using raw Bet table for immediate safety
         stmt_daily_pl = select(func.sum(Bet.profit)).where(
-            Bet.updated_at >= today_start,
+            Bet.placed_at >= today_start,
             Bet.status.in_(['WON', 'LOST'])
         )
         res_daily_pl = await session.execute(stmt_daily_pl)

@@ -7,7 +7,7 @@ from .database import SyncSessionLocal, Match, Odds
 import pickle
 import os
 
-MODEL_PATH = "model_xgb.json"
+MODEL_PATH = "models/model_xgb.json"
 
 def load_training_data(include_odds=False):
     """
@@ -382,7 +382,7 @@ def predict_proba_async(home_odds, draw_odds, away_odds, **features):
     
     
     # Priority 1: Specialist Model
-    specialist_path = "model_pl_specialist_v2.json"
+    specialist_path = "models/model_pl_specialist.json"
     actual_path = MODEL_PATH
     
     if os.path.exists(specialist_path):
@@ -407,7 +407,12 @@ def predict_proba_async(home_odds, draw_odds, away_odds, **features):
         'h2h_home_wins', 'h2h_draws', 'h2h_away_wins', 'h2h_matches', 'h2h_avg_goals',
         'home_home_points', 'away_away_points',
         'home_rest_days', 'away_rest_days',
-        'home_win_streak', 'home_loss_streak', 'away_win_streak', 'away_loss_streak'
+        'home_win_streak', 'home_loss_streak', 'away_win_streak', 'away_loss_streak',
+        # Player Ratings & Momentum (8 new features)
+        'home_recent_rating', 'away_recent_rating', 
+        'home_recent_gk_rating', 'away_recent_gk_rating',
+        'home_recent_top_rating', 'away_recent_top_rating',
+        'home_recent_momentum', 'away_recent_momentum'
     ]
     
     row = []

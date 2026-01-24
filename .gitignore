@@ -1,49 +1,46 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-env/
+# Sensitive & Local Configuration
+backend/config/*_local.yaml
+backend/config/local.yaml
+API_KEYS.txt
+.env
+*.env
+
+# Operating System Files
+.DS_Store
+Thumbs.db
+._*
+Desktop.ini
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+
+# Python Environments
 venv/
 .venv/
-*.egg-info/
-dist/
-build/
+env/
+__pycache__/
 
-# Database
+# Database (Do NOT commit live DBs)
 *.db
 *.sqlite3
+*.sqlite
+data/database/
+
+# Models
+models/*.json
+models/*.pkl
+models/*.pth
+*.pkl
+*.pth
 
 # Logs
 logs/
 *.log
 
-# Environment
-.env
-*.env
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# OS
-.DS_Store
-Thumbs.db
-
 # Data
 data/historical/*.csv
 data/raw/
 data/processed/
-
-# Models (keep template, not trained)
-model_xgb.json
-model_pl_specialist.json
-archive/
-
-# Sensitive
-backend/config/*_local.yaml
-API_KEYS.txt

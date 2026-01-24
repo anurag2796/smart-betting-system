@@ -59,7 +59,7 @@ LEAGUES = {
 }
 
 # Seasons to download (last 5 years)
-SEASONS = ['2425", "2324", "2223", "2122", "2021", "1920", "1819", "1718", "1617", "1516']  # 2024/25, 2023/24, etc.
+SEASONS = ['2425', '2324', '2223', '2122', '2021', '1920', '1819', '1718', '1617', '1516']  # 2024/25, 2023/24, etc.
 
 def download_csv(league_code, season, output_dir='data/historical'):
     """

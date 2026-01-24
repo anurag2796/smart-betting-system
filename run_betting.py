@@ -96,7 +96,7 @@ async def update_daily_stats():
             
             # 3. Bankroll
             # Get latest wallet balance
-            stmt_wallet = select(Wallet).order_by(Wallet.updated_at.desc()).limit(1)
+            stmt_wallet = select(Wallet).order_by(Wallet.id.desc()).limit(1)
             result_wallet = await session.execute(stmt_wallet)
             wallet = result_wallet.scalars().first()
             current_bankroll = wallet.balance if wallet else 1000.0

@@ -3,9 +3,11 @@ from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sess
 from sqlalchemy.orm import declarative_base, relationship
 from datetime import datetime
 
-# PostgreSQL with asyncpg
-# Password has @, must start with %40
-DATABASE_URL = "postgresql+asyncpg://postgres:Coloreal%401@localhost:5432/smart_bets"
+# PostgreSQL with asyncpg (Commented out)
+# DATABASE_URL = "postgresql+asyncpg://postgres:Coloreal%401@localhost:5432/smart_bets"
+
+# SQLite with aiosqlite
+DATABASE_URL = "sqlite+aiosqlite:///./smart_bets.db"
 
 Base = declarative_base()
 
@@ -23,10 +25,10 @@ async def init_db():
         await conn.run_sync(Base.metadata.create_all)
 
 # Sync Engine for Scripts (Ingestion, ML Training)
-# We use a separate sync engine because Pandas/Scikit-Learn are blocking anyway.
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-SYNC_DATABASE_URL = "postgresql://postgres:Coloreal%401@localhost:5432/smart_bets"
+# SYNC_DATABASE_URL = "postgresql://postgres:Coloreal%401@localhost:5432/smart_bets"
+SYNC_DATABASE_URL = "sqlite:///./smart_bets.db"
 sync_engine = create_engine(SYNC_DATABASE_URL)
 SyncSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=sync_engine)
 

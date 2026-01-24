@@ -6,6 +6,10 @@ Trains a model ONLY on Premier League data from the expanded 18K dataset.
 Theory: Specialist model should outperform generalist for PL-specific betting.
 """
 
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+
 import xgboost as xgb
 import pandas as pd
 import numpy as np
@@ -73,13 +77,15 @@ def train_pl_specialist():
         dtrain = xgb.DMatrix(X_train, label=y_train)
         dval = xgb.DMatrix(X_val, label=y_val)
         
+        from backend.device_utils import get_xgboost_device_params
+        device_params = get_xgboost_device_params()
+        
         params = {
             'max_depth': 8,
             'eta': 0.037,
             'objective': 'multi:softprob',
             'num_class': 3,
             'eval_metric': 'mlogloss',
-            'tree_method': 'hist',
             'min_child_weight': 3,
             'subsample': 0.710,
             'colsample_bytree': 0.766,
@@ -88,6 +94,9 @@ def train_pl_specialist():
             'alpha': 0.205,
             'use_label_encoder': False
         }
+        # Merge device params
+        params.update(device_params)
+        print(f"Training with device: {params.get('device', 'cpu')} ({params.get('tree_method', 'auto')})")
         
         model = xgb.train(
             params,
