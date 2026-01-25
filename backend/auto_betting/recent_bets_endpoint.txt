@@ -1,0 +1,40 @@
+@router.get("/recent-bets")
+async def get_recent_bets(limit: int = 20, db: AsyncSession = Depends(get_db)):
+    """Get recent automated bets with match details."""
+    query = text("""
+        SELECT 
+            ab.id, ab.match_id, ab.placed_at, ab.settled_at,
+            ab.selected_outcome, ab.odds, ab.stake, ab.result, ab.profit,
+            ab.confidence, ab.edge, ab.expected_value,
+            ab.prediction_home, ab.prediction_draw, ab.prediction_away,
+            m.home_team, m.away_team, m.date as match_date
+        FROM automated_bets ab
+        LEFT JOIN matches m ON ab.match_id = m.id
+        ORDER BY ab.placed_at DESC
+        LIMIT :limit
+    """)
+    
+    result = await db.execute(query, {"limit": limit})
+    rows = result.fetchall()
+    
+    bets = []
+    for row in rows:
+        bets.append({
+            "id": row[0],
+            "match": f"{row[15]} vs {row[16]}" if row[15] else f"Match {row[1]}",
+            "placed_at": row[2].isoformat() if row[2] else None,
+            "settled_at": row[3].isoformat() if row[3] else None,
+            "selected_outcome": row[4],
+            "odds": float(row[5]) if row[5] else 0,
+            "stake": float(row[6]) if row[6] else 0,
+            "result": row[7],
+            "profit": float(row[8]) if row[8] else 0,
+            "confidence": float(row[9]) if row[9] else 0,
+            "edge": float(row[10]) if row[10] else 0,
+            "expected_value": float(row[11]) if row[11] else 0,
+            "prediction_home": float(row[12]) if row[12] else 0,
+            "prediction_draw": float(row[13]) if row[13] else 0,
+            "prediction_away": float(row[14]) if row[14] else 0,
+        })
+    
+    return bets
