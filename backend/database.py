@@ -7,7 +7,7 @@ from datetime import datetime
 # DATABASE_URL = "postgresql+asyncpg://postgres:Coloreal%401@localhost:5432/smart_bets"
 
 # SQLite with aiosqlite
-DATABASE_URL = "sqlite+aiosqlite:///./smart_bets.db"
+DATABASE_URL = "sqlite+aiosqlite:///./data/smart_bets.db"
 
 Base = declarative_base()
 
@@ -28,7 +28,7 @@ async def init_db():
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 # SYNC_DATABASE_URL = "postgresql://postgres:Coloreal%401@localhost:5432/smart_bets"
-SYNC_DATABASE_URL = "sqlite:///./smart_bets.db"
+SYNC_DATABASE_URL = "sqlite:///./data/smart_bets.db"
 sync_engine = create_engine(SYNC_DATABASE_URL)
 SyncSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=sync_engine)
 
@@ -37,6 +37,19 @@ class Team(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, unique=True, index=True)
     # Could add stats here later (e.g., current_form)
+
+class Stadium(Base):
+    __tablename__ = "stadiums"
+    id = Column(Integer, primary_key=True, index=True)
+    team_id = Column(Integer, ForeignKey("teams.id"), unique=True)
+    name = Column(String)
+    latitude = Column(Float)
+    longitude = Column(Float)
+    avg_temperature = Column(Float, nullable=True)  # Annual average in °C
+    timezone = Column(String, nullable=True)  # e.g., "Europe/London"
+    city = Column(String, nullable=True)
+    
+    team = relationship("Team")
 
 class Match(Base):
     __tablename__ = "matches"
@@ -118,6 +131,25 @@ class Match(Base):
     # Phase 3.2: Advanced Metrics (Momentum/xT)
     home_momentum_score = Column(Float, nullable=True)
     away_momentum_score = Column(Float, nullable=True)
+    
+    # Phase 4: Environmental & Contextual Features
+    # Weather
+    match_temperature = Column(Float, nullable=True)  # Celsius
+    match_precipitation = Column(Float, nullable=True)  # mm
+    match_wind_speed = Column(Float, nullable=True)  # km/h
+    
+    # Travel & Climate
+    travel_distance = Column(Float, nullable=True)  # km
+    climate_shock = Column(Float, nullable=True)  # temp difference in °C
+    timezone_diff = Column(Integer, nullable=True)  # hours
+    
+    # Match Context
+    is_derby = Column(Boolean, default=False)
+    match_importance = Column(Float, nullable=True)  # 1-10 scale
+    
+    # Referee Stats
+    referee_avg_cards = Column(Float, nullable=True)
+    referee_home_bias = Column(Float, nullable=True)
     
     home_team = relationship("Team", foreign_keys=[home_team_id])
     away_team = relationship("Team", foreign_keys=[away_team_id])

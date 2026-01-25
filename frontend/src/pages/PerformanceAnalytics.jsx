@@ -105,10 +105,14 @@ function PerformanceAnalytics() {
                     <div className="metric-value" style={{ color: report?.total_profit > 0 ? '#22c55e' : '#ef4444' }}>
                         ${report?.total_profit?.toFixed(2) || '0.00'}
                     </div>
-                </div> <div className="metric-card">
+                </div>
+
+                <div className="metric-card">
                     <div className="metric-label">Bankroll Change</div>
                     <div className="metric-value">
-                        ${((report?.bankroll_end || 0) - (report?.bankroll_start || 0)).toFixed(2)}
+                        {report && report.bankroll_end !== undefined && report.bankroll_start !== undefined
+                            ? `$${(report.bankroll_end - report.bankroll_start).toFixed(2)}`
+                            : '$0.00'}
                     </div>
                 </div>
             </div>

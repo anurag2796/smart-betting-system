@@ -16,6 +16,7 @@ export default defineConfig({
       '/train': 'http://127.0.0.1:8000',
       '/health': 'http://127.0.0.1:8000',
       '/passbook': 'http://127.0.0.1:8000',
+      '/betting': 'http://127.0.0.1:8000',
     }
   }
 })

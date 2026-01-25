@@ -1,5 +1,9 @@
 # Smart Bets - Automated Virtual Betting System
 
+
+> [!IMPORTANT]
+> **VIRTUAL SIMULATION ONLY**: This system places **mock bets** using virtual currency. It does not interact with real betting platforms or real money.
+
 ## Quick Start Guide
 
 ### Start All Services

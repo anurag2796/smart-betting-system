@@ -1,0 +1,492 @@
+{
+  "Manchester City": {
+    "value": 1100,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:52:54.770020"
+  },
+  "Arsenal": {
+    "value": 1000,
+    "avg_age": 25.8,
+    "timestamp": "2025-12-17T23:52:54.770220"
+  },
+  "Liverpool": {
+    "value": 950,
+    "avg_age": 26.2,
+    "timestamp": "2025-12-17T23:52:54.770623"
+  },
+  "Everton": {
+    "value": 310,
+    "avg_age": 26.9,
+    "timestamp": "2025-12-17T23:52:54.770748"
+  },
+  "Brighton & Hove Albion": {
+    "value": 450,
+    "avg_age": 24.8,
+    "timestamp": "2025-12-17T23:52:54.770848"
+  },
+  "Brentford": {
+    "value": 380,
+    "avg_age": 25.2,
+    "timestamp": "2025-12-17T23:52:54.770926"
+  },
+  "Bournemouth": {
+    "value": 270,
+    "avg_age": 25.4,
+    "timestamp": "2025-12-17T23:53:37.376182"
+  },
+  "Burnley": {
+    "value": 130,
+    "avg_age": 27.5,
+    "timestamp": "2025-12-17T23:53:37.376480"
+  },
+  "Wolverhampton Wanderers": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.377040"
+  },
+  "Sunderland": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.377191"
+  },
+  "West Ham United": {
+    "value": 400,
+    "avg_age": 27.1,
+    "timestamp": "2025-12-17T23:53:37.377313"
+  },
+  "Newcastle United": {
+    "value": 650,
+    "avg_age": 25.3,
+    "timestamp": "2025-12-17T23:53:37.377418"
+  },
+  "Chelsea": {
+    "value": 900,
+    "avg_age": 24.9,
+    "timestamp": "2025-12-17T23:53:37.377501"
+  },
+  "Villarreal": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.377633"
+  },
+  "Sevilla": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.377722"
+  },
+  "Lazio": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.377829"
+  },
+  "Lecce": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.377929"
+  },
+  "Ath Bilbao": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.378055"
+  },
+  "Barcelona": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.378168"
+  },
+  "Fulham": {
+    "value": 350,
+    "avg_age": 26.4,
+    "timestamp": "2025-12-17T23:53:37.378280"
+  },
+  "Leicester City": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.378415"
+  },
+  "Udinese": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.378530"
+  },
+  "Fiorentina": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.378647"
+  },
+  "Girona": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.378763"
+  },
+  "Ath Madrid": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.378890"
+  },
+  "Venezia": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.379012"
+  },
+  "Juventus": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.379178"
+  },
+  "Tottenham": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.379409"
+  },
+  "Torino": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.379547"
+  },
+  "Roma": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.379666"
+  },
+  "Ipswich": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.379781"
+  },
+  "Southampton": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.379908"
+  },
+  "Manchester United": {
+    "value": 850,
+    "avg_age": 26.1,
+    "timestamp": "2025-12-17T23:53:37.380022"
+  },
+  "Aston Villa": {
+    "value": 550,
+    "avg_age": 25.9,
+    "timestamp": "2025-12-17T23:53:37.380133"
+  },
+  "Atalanta": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.380319"
+  },
+  "Parma": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.380468"
+  },
+  "Nottingham Forest": {
+    "value": 290,
+    "avg_age": 26.1,
+    "timestamp": "2025-12-17T23:53:37.380596"
+  },
+  "Crystal Palace": {
+    "value": 320,
+    "avg_age": 26.8,
+    "timestamp": "2025-12-17T23:53:37.380734"
+  },
+  "Empoli": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.380888"
+  },
+  "Verona": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.381032"
+  },
+  "Vallecano": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.381182"
+  },
+  "Mallorca": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.381328"
+  },
+  "Espanol": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.381478"
+  },
+  "Las Palmas": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.381638"
+  },
+  "Alaves": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.381796"
+  },
+  "Osasuna": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.381962"
+  },
+  "Leganes": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.382115"
+  },
+  "Valladolid": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.382279"
+  },
+  "Bologna": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.382450"
+  },
+  "Genoa": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.382645"
+  },
+  "Milan": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.382828"
+  },
+  "Monza": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.383004"
+  },
+  "Getafe": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.383174"
+  },
+  "Celta": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.383355"
+  },
+  "Real Madrid": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.383532"
+  },
+  "Sociedad": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.383713"
+  },
+  "Napoli": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.383902"
+  },
+  "Cagliari": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.384081"
+  },
+  "Como": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.384274"
+  },
+  "Inter": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.384476"
+  },
+  "Betis": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.384667"
+  },
+  "Valencia": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.384866"
+  },
+  "Marseille": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.385124"
+  },
+  "Rennes": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.385326"
+  },
+  "Lille": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.385525"
+  },
+  "Reims": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.385729"
+  },
+  "Nantes": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.385944"
+  },
+  "Montpellier": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.386161"
+  },
+  "Strasbourg": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.386403"
+  },
+  "Le Havre": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.386636"
+  },
+  "Lyon": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.386854"
+  },
+  "Angers": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.387072"
+  },
+  "Mainz": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.387758"
+  },
+  "Leverkusen": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.387987"
+  },
+  "Heidenheim": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.388214"
+  },
+  "Werder Bremen": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.388441"
+  },
+  "Hoffenheim": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.388697"
+  },
+  "Bayern Munich": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.388959"
+  },
+  "M'gladbach": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.389212"
+  },
+  "Wolfsburg": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.389474"
+  },
+  "Nice": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.389734"
+  },
+  "Brest": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.389998"
+  },
+  "Augsburg": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.390266"
+  },
+  "Union Berlin": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.390664"
+  },
+  "Dortmund": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.391057"
+  },
+  "Holstein Kiel": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.391393"
+  },
+  "Lens": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.391683"
+  },
+  "Monaco": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.391968"
+  },
+  "St Pauli": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.392249"
+  },
+  "Bochum": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.392528"
+  },
+  "Paris SG": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.392813"
+  },
+  "Auxerre": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.393094"
+  },
+  "St Etienne": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.393391"
+  },
+  "Toulouse": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.393677"
+  },
+  "Freiburg": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.393966"
+  },
+  "Ein Frankfurt": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.394297"
+  },
+  "RB Leipzig": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.394589"
+  },
+  "Stuttgart": {
+    "value": 300.0,
+    "avg_age": 26.5,
+    "timestamp": "2025-12-17T23:53:37.394891"
+  }
+}

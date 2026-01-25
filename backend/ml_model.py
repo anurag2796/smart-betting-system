@@ -38,12 +38,14 @@ def load_training_data(include_odds=False):
             query = query.filter(Match.odds.has())
         
         matches = query.all()
+        print(f"DEBUG: Found {len(matches)} matches in DB.")
         
         # Build data list manually to preserve odds
         data = []
         for match in matches:
             # Skip if we need odds but don't have them
             if include_odds and not match.odds:
+                # print(f"DEBUG: Skipping match {match.id} due to missing odds")
                 continue
             
             row = {
@@ -134,13 +136,46 @@ def load_training_data(include_odds=False):
     # Calculate Rolling Averages for Ratings
     # 1. Create a melted dataframe of all team performances
     # Include Momentum
-    home_stats = df[['date', 'league_id', 'home_avg_rating', 'home_gk_rating', 'home_top_player_rating', 'home_momentum_score']].copy()
-    home_stats.columns = ['date', 'league_id', 'rating', 'gk_rating', 'top_rating', 'momentum']
-    home_stats['team_id'] = [m['home_team_id'] for m in data] 
+    
+    print("DEBUG: Columns in df:", df.columns.tolist())
+    
+    # Safely select columns that exist
+    
+    # Safely select columns that exist
+    base_cols = ['date', 'league_id']
+    desired_cols = ['home_avg_rating', 'home_gk_rating', 'home_top_player_rating', 'home_momentum_score']
+    existing_cols = [c for c in desired_cols if c in df.columns]
+    
+    # We must have date and league_id. If missing in df, we have deeper issues, but assume they exist if data loaded.
+    home_stats = df[base_cols + existing_cols].copy()
+    
+    # Rename for generic processing
+    rename_map_home = {
+        'home_avg_rating': 'rating', 
+        'home_gk_rating': 'gk_rating', 
+        'home_top_player_rating': 'top_rating', 
+        'home_momentum_score': 'momentum'
+    }
+    # Only rename cols that exist
+    home_stats = home_stats.rename(columns={k: v for k,v in rename_map_home.items() if k in home_stats.columns})
+    
+    if len(data) > 0:
+        home_stats['team_id'] = [m['home_team_id'] for m in data] 
 
-    away_stats = df[['date', 'league_id', 'away_avg_rating', 'away_gk_rating', 'away_top_player_rating', 'away_momentum_score']].copy()
-    away_stats.columns = ['date', 'league_id', 'rating', 'gk_rating', 'top_rating', 'momentum']
-    away_stats['team_id'] = [m['away_team_id'] for m in data]
+    desired_cols_away = ['away_avg_rating', 'away_gk_rating', 'away_top_player_rating', 'away_momentum_score']
+    existing_cols_away = [c for c in desired_cols_away if c in df.columns]
+    
+    away_stats = df[base_cols + existing_cols_away].copy()
+    rename_map_away = {
+        'away_avg_rating': 'rating',
+        'away_gk_rating': 'gk_rating',
+        'away_top_player_rating': 'top_rating',
+        'away_momentum_score': 'momentum'
+    }
+    away_stats = away_stats.rename(columns={k: v for k,v in rename_map_away.items() if k in away_stats.columns})
+    
+    if len(data) > 0:
+        away_stats['team_id'] = [m['away_team_id'] for m in data]
 
     all_stats = pd.concat([home_stats, away_stats]).sort_values('date')
     
@@ -200,6 +235,7 @@ def load_training_data(include_odds=False):
     if include_odds:
         # Extract odds into separate DataFrame
         odds_df = df[['home_odds', 'draw_odds', 'away_odds']].copy()
+        # Return features and date separately
         return df[features], df['target'], odds_df, df['date']
     
     return df[features], df['target'], df['date']
@@ -367,7 +403,7 @@ def train_model_with_profit_loss():
         verbose_eval=20
     )
     
-    model_path = 'model_profit_weighted.json'
+    model_path = 'models/model_profit_weighted.json'
     model.save_model(model_path)
     print(f"\n✅ Profit-optimized model saved to {model_path}")
     
@@ -403,11 +439,16 @@ def predict_proba_async(home_odds, draw_odds, away_odds, **features):
         # Squad values (4)
         'home_squad_value', 'away_squad_value',
         'home_squad_avg_age', 'away_squad_avg_age',
-        # Advanced features (13)
+        # Advanced features (20)
         'h2h_home_wins', 'h2h_draws', 'h2h_away_wins', 'h2h_matches', 'h2h_avg_goals',
         'home_home_points', 'away_away_points',
         'home_rest_days', 'away_rest_days',
         'home_win_streak', 'home_loss_streak', 'away_win_streak', 'away_loss_streak',
+        
+        # Environmental & Contextual features (7) - Phase 4
+        'match_temperature', 'match_precipitation', 'match_wind_speed',
+        'travel_distance', 'climate_shock',
+        'is_derby', 'is_cup_match',
         # Player Ratings & Momentum (8 new features)
         'home_recent_rating', 'away_recent_rating', 
         'home_recent_gk_rating', 'away_recent_gk_rating',

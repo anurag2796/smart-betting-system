@@ -1,12 +1,12 @@
-"""Auto-betting routes - fixed with recent bets endpoint"""
+"""Auto-betting routes - refactored for shared data layer"""
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, text
-from datetime import datetime
-import requests
+from sqlalchemy.orm import selectinload
+from datetime import datetime, timedelta
 import logging
 
-from backend.database import AsyncSessionLocal, Wallet
+from backend.database import AsyncSessionLocal, Wallet, Match
 from backend.auto_betting.prediction_engine import PredictionEngine
 
 logger = logging.getLogger(__name__)
@@ -18,7 +18,10 @@ async def get_db():
 
 @router.post("/auto-run")
 async def run_auto_betting(db: AsyncSession = Depends(get_db)):
-    """Run automated betting engine."""
+    """
+    Run automated betting engine.
+    Uses shared data layer (direct DB access) to avoid internal HTTP timeouts.
+    """
     try:
         # 1. Get wallet
         res = await db.execute(select(Wallet).where(Wallet.owner == "User"))
@@ -29,31 +32,96 @@ async def run_auto_betting(db: AsyncSession = Depends(get_db)):
             await db.commit()
             await db.refresh(wallet)
         
-        logger.info(f"Auto-betting: ${wallet.balance:.2f}")
+        logger.info(f"Auto-betting started with bankroll: ${wallet.balance:.2f}")
         
-        # 2. Fetch matches with increased timeout
-        try:
-            response = requests.get("http://localhost:8000/matches/today", timeout=30)
-            matches = response.json()
-            logger.info(f"Fetched {len(matches)} matches")
-        except Exception as e:
-            logger.error(f"Match fetch error: {e}")
-            return {"success": False, "error": str(e), "bets_placed": 0}
+        # 2. Fetch today's matches directly from DB
+        now = datetime.now()
+        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        today_end = today_start + timedelta(days=1)
         
-        if not matches:
-           return {"success": True, "bets_placed": 0, "message": "No matches"}
+        stmt = select(Match).options(
+            selectinload(Match.home_team),
+            selectinload(Match.away_team),
+            selectinload(Match.odds)
+        ).where(
+            Match.date >= today_start,
+            Match.date < today_end,
+            Match.league_id.isnot(None)
+        ).order_by(Match.date.asc())
         
-        # 3. Generate predictions
+        result = await db.execute(stmt)
+        match_models = result.scalars().all()
+        
+        if not match_models:
+           logger.info("No matches found for today")
+           return {"success": True, "bets_placed": 0, "message": "No matches found today"}
+        
+        # 3. Map SQLAlchemy models to dictionaries for PredictionEngine
+        matches_data = []
+        for m in match_models:
+            match_dict = {
+                "id": m.id,
+                "home_team": m.home_team.name if m.home_team else "Unknown",
+                "away_team": m.away_team.name if m.away_team else "Unknown",
+                "league_id": m.league_id,
+                "odds": {
+                    "home": m.odds.home_win if m.odds else None,
+                    "draw": m.odds.draw if m.odds else None,
+                    "away": m.odds.away_win if m.odds else None
+                },
+                # Pass all other features from the model
+                "home_recent_points": m.home_recent_points,
+                "away_recent_points": m.away_recent_points,
+                "home_goals_scored": m.home_goals_scored,
+                "away_goals_scored": m.away_goals_scored,
+                "home_goals_conceded": m.home_goals_conceded,
+                "away_goals_conceded": m.away_goals_conceded,
+                "home_attack_strength": m.home_attack_strength,
+                "away_attack_strength": m.away_attack_strength,
+                "home_xg": m.home_xg,
+                "away_xg": m.away_xg,
+                "home_squad_value": m.home_squad_value,
+                "away_squad_value": m.away_squad_value,
+                "home_squad_avg_age": m.home_squad_avg_age,
+                "away_squad_avg_age": m.away_squad_avg_age,
+                "h2h_home_wins": m.h2h_home_wins,
+                "h2h_draws": m.h2h_draws,
+                "h2h_away_wins": m.h2h_away_wins,
+                "h2h_matches": m.h2h_matches,
+                "h2h_avg_goals": m.h2h_avg_goals,
+                "home_home_points": m.home_home_points,
+                "away_away_points": m.away_away_points,
+                "home_rest_days": m.home_rest_days,
+                "away_rest_days": m.away_rest_days,
+                "home_win_streak": m.home_win_streak,
+                "home_loss_streak": m.home_loss_streak,
+                "away_win_streak": m.away_win_streak,
+                "away_loss_streak": m.away_loss_streak,
+                # Ratings and momentum (placeholders if not in Match model yet)
+                "home_recent_rating": getattr(m, 'home_avg_rating', 6.8),
+                "away_recent_rating": getattr(m, 'away_avg_rating', 6.8),
+                "home_recent_gk_rating": getattr(m, 'home_gk_rating', 6.5),
+                "away_recent_gk_rating": getattr(m, 'away_gk_rating', 6.5),
+                "home_recent_top_rating": getattr(m, 'home_top_player_rating', 7.5),
+                "away_recent_top_rating": getattr(m, 'away_top_player_rating', 7.5),
+                "home_recent_momentum": getattr(m, 'home_momentum_score', 400.0),
+                "away_recent_momentum": getattr(m, 'away_momentum_score', 400.0)
+            }
+            matches_data.append(match_dict)
+            
+        logger.info(f"Processing {len(matches_data)} matches for predictions")
+        
+        # 4. Generate predictions
         engine = PredictionEngine()
-        recommendations = engine.generate_predictions(matches, wallet.balance)
-        logger.info(f"Generated {len(recommendations)} bet recommendations")
+        recommendations = engine.generate_predictions(matches_data, wallet.balance)
         
-        # 4. Place bets
+        # 5. Place bets
         bets_placed = []
         total_staked = 0.0
         
         for rec in recommendations:
             if wallet.balance < rec['stake']:
+                logger.warning(f"Insufficient funds for recommended bet on {rec['home_team']}")
                 break
             
             sql = text("""INSERT INTO automated_bets (match_id, prediction_home, prediction_draw, 
@@ -61,24 +129,43 @@ async def run_auto_betting(db: AsyncSession = Depends(get_db)):
                 stake, odds, placed_at, bankroll_before) VALUES (:mid, :ph, :pd, :pa, :sel, :conf,
                 :edge, :ev, :kf, :stake, :odds, :at, :bb)""")
             
-            await db.execute(sql, {'mid': rec['match_id'], 'ph': rec['prediction_home'],
-                'pd': rec['prediction_draw'], 'pa': rec['prediction_away'], 'sel': rec['selected_outcome'],
-                'conf': rec['confidence'], 'edge': rec['edge'], 'ev': rec['expected_value'],
-                'kf': rec['kelly_fraction'], 'stake': rec['stake'], 'odds': rec['odds'],
-                'at': datetime.now(), 'bb': wallet.balance})
+            await db.execute(sql, {
+                'mid': rec['match_id'], 
+                'ph': rec['prediction_home'],
+                'pd': rec['prediction_draw'], 
+                'pa': rec['prediction_away'], 
+                'sel': rec['selected_outcome'],
+                'conf': rec['confidence'], 
+                'edge': rec['edge'], 
+                'ev': rec['expected_value'],
+                'kf': rec['kelly_fraction'], 
+                'stake': rec['stake'], 
+                'odds': rec['odds'],
+                'at': datetime.now(), 
+                'bb': float(wallet.balance)
+            })
             
             wallet.balance -= rec['stake']
             total_staked += rec['stake']
-            bets_placed.append({'match': f"{rec['home_team']} vs {rec['away_team']}",
-                'selection': rec['selected_outcome'], 'odds': rec['odds'], 'stake': rec['stake']})
+            bets_placed.append({
+                'match': f"{rec['home_team']} vs {rec['away_team']}",
+                'selection': rec['selected_outcome'], 
+                'odds': rec['odds'], 
+                'stake': rec['stake']
+            })
         
         await db.commit()
-        logger.info(f"Placed {len(bets_placed)} bets, ${total_staked:.2f}")
+        logger.info(f"Auto-run complete: Placed {len(bets_placed)} bets, Total staked: ${total_staked:.2f}")
         
-        return {"success": True, "bets_placed": len(bets_placed), "total_staked": round(total_staked, 2),
-                "bankroll_remaining": round(wallet.balance, 2), "bets": bets_placed}
+        return {
+            "success": True, 
+            "bets_placed": len(bets_placed), 
+            "total_staked": round(total_staked, 2),
+            "bankroll_remaining": round(float(wallet.balance), 2), 
+            "bets": bets_placed
+        }
     except Exception as e:
-        logger.error(f"Error: {e}", exc_info=True)
+        logger.error(f"Auto-betting error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/recent-bets")
@@ -90,9 +177,12 @@ async def get_recent_bets(limit: int = 20, db: AsyncSession = Depends(get_db)):
             ab.selected_outcome, ab.odds, ab.stake, ab.result, ab.profit,
             ab.confidence, ab.edge, ab.expected_value,
             ab.prediction_home, ab.prediction_draw, ab.prediction_away,
-            m.home_team, m.away_team, m.date as match_date
+            m.home_team_id, m.away_team_id, m.date as match_date,
+            ht.name as home_name, att.name as away_name
         FROM automated_bets ab
         LEFT JOIN matches m ON ab.match_id = m.id
+        LEFT JOIN teams ht ON m.home_team_id = ht.id
+        LEFT JOIN teams att ON m.away_team_id = att.id
         ORDER BY ab.placed_at DESC
         LIMIT :limit
     """)
@@ -104,7 +194,7 @@ async def get_recent_bets(limit: int = 20, db: AsyncSession = Depends(get_db)):
     for row in rows:
         bets.append({
             "id": row[0],
-            "match": f"{row[15]} vs {row[16]}" if row[15] else f"Match {row[1]}",
+            "match": f"{row[18]} vs {row[19]}" if row[18] else f"Match {row[1]}",
             "placed_at": row[2].isoformat() if row[2] else None,
             "settled_at": row[3].isoformat() if row[3] else None,
             "selected_outcome": row[4],
@@ -138,3 +228,72 @@ async def get_daily_report(date: str = None, db: AsyncSession = Depends(get_db))
     
     return {"date": date, "total_bets": row[0], "bets_won": row[1] or 0,
             "total_staked": round(row[2] or 0, 2), "total_profit": round(row[3] or 0, 2)}
+
+@router.post("/settle-bets")
+async def settle_bets_endpoint(db: AsyncSession = Depends(get_db)):
+    """Settle all completed bets and update wallet."""
+    # Find pending bets with completed matches
+    query = text("""
+        SELECT ab.id, ab.match_id, ab.selected_outcome, ab.stake, ab.odds, ab.bankroll_before,
+               m.full_time_result
+        FROM automated_bets ab
+        JOIN matches m ON ab.match_id = m.id
+        WHERE ab.result IS NULL 
+          AND m.full_time_result IS NOT NULL
+    """)
+    
+    result = await db.execute(query)
+    pending_bets = result.fetchall()
+    
+    if not pending_bets:
+        return {"settled": 0, "message": "No bets to settle"}
+    
+    settled = 0
+    total_profit = 0.0
+    
+    for bet in pending_bets:
+        bet_id, match_id, selection, stake, odds, bankroll_before, ft_result = bet
+        
+        # Determine result
+        if selection == ft_result:
+            bet_result = "WON"
+            profit = (stake * odds) - stake
+        elif ft_result == "VOID":
+            bet_result = "VOID"
+            profit = 0
+        else:
+            bet_result = "LOST"
+            profit = -stake
+        
+        # Update bet
+        update_sql = text("""
+            UPDATE automated_bets 
+            SET result = :result, profit = :profit, settled_at = :settled_at,
+                bankroll_after = :bankroll_after
+            WHERE id = :bet_id
+        """)
+        
+        await db.execute(update_sql, {
+            'result': bet_result,
+            'profit': profit,
+            'settled_at': datetime.now(),
+            'bankroll_after': float(bankroll_before) + profit,
+            'bet_id': bet_id
+        })
+        
+        settled += 1
+        total_profit += profit
+    
+    # Update wallet
+    wallet_res = await db.execute(select(Wallet).where(Wallet.owner == "User"))
+    wallet = wallet_res.scalars().first()
+    if wallet:
+        wallet.balance += total_profit
+    
+    await db.commit()
+    
+    return {
+        "settled": settled,
+        "total_profit": round(total_profit, 2),
+        "new_balance": round(float(wallet.balance), 2) if wallet else 0
+    }

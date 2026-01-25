@@ -53,26 +53,31 @@ class PredictionEngine:
         """Extract features in exact order."""
         row = []
         for fname in FEATURE_NAMES:
-            if fname == 'league_id':
-                val = match.get(fname, 39)  # Default Premier League
-            elif fname in ['home_squad_avg_age', 'away_squad_avg_age']:
-                val = match.get(fname, 26.5)
-            elif fname in ['home_attack_strength', 'away_attack_strength']:
-                val = match.get(fname, 1.0)
-            elif fname in ['home_recent_rating', 'away_recent_rating']:
-                val = match.get(fname, 6.8)
-            elif fname in ['home_recent_gk_rating', 'away_recent_gk_rating']:
-                val = match.get(fname, 6.5)
-            elif fname in ['home_recent_top_rating', 'away_recent_top_rating']:
-                val = match.get(fname, 7.5)
-            elif fname in ['home_recent_momentum', 'away_recent_momentum']:
-                val = match.get(fname, 400.0)
-            elif fname in ['home_squad_value', 'away_squad_value']:
-                val = match.get(fname, 300.0)
-            else:
-                val = match.get(fname, 0)
+            val = match.get(fname)
+            
+            if val is None:
+                if fname == 'league_id':
+                    val = 39
+                elif fname in ['home_squad_avg_age', 'away_squad_avg_age']:
+                    val = 26.5
+                elif fname in ['home_attack_strength', 'away_attack_strength']:
+                    val = 1.0
+                elif fname in ['home_recent_rating', 'away_recent_rating']:
+                    val = 6.8
+                elif fname in ['home_recent_gk_rating', 'away_recent_gk_rating']:
+                    val = 6.5
+                elif fname in ['home_recent_top_rating', 'away_recent_top_rating']:
+                    val = 7.5
+                elif fname in ['home_recent_momentum', 'away_recent_momentum']:
+                    val = 400.0
+                elif fname in ['home_squad_value', 'away_squad_value']:
+                    val = 300.0
+                else:
+                    val = 0
+            
             row.append(float(val))
         return row
+
     
     def predict_probabilities(self, match: Dict) -> Tuple[float, float, float]:
         """Generate probability predictions."""

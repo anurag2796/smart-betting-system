@@ -1,10 +1,12 @@
 
 import React, { useState, useEffect } from 'react';
 import { MantineProvider, Container, Title, Tabs, Paper, Text, Grid, Card, Badge, Table, Button, ThemeIcon, Group, Modal, NumberInput, Radio, Stack, ActionIcon, Alert, Select } from '@mantine/core';
-import { IconChartLine, IconHistory, IconBrain, IconRefresh, IconBallFootball, IconX, IconInfoCircle } from '@tabler/icons-react';
+import { IconChartLine, IconHistory, IconBrain, IconRefresh, IconBallFootball, IconX, IconInfoCircle, IconFlask } from '@tabler/icons-react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, Legend } from 'recharts';
 import axios from 'axios';
 import '@mantine/core/styles.css';
+import BacktestPage from './pages/BacktestPage';
+import PerformanceAnalytics from './pages/PerformanceAnalytics';
 
 // --- COMPONENTS ---
 
@@ -352,15 +354,15 @@ const Analytics = () => {
       )}
 
       <Grid gutter="md">
-        <Grid.Col span={6}>
+        <Grid.Col span={12}>
           <Paper p="md" shadow="sm" radius="md" withBorder>
             <Title order={4} mb="lg">Feature Importance</Title>
-            <div style={{ height: 300 }}>
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart layout="vertical" data={features} margin={{ left: 220 }}>
+            <div style={{ height: 1200, overflowY: 'auto' }}>
+              <ResponsiveContainer width="100%" height={1200}>
+                <BarChart layout="vertical" data={features} margin={{ left: 20, right: 30 }}>
                   <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
                   <XAxis type="number" />
-                  <YAxis dataKey="name" type="category" width={150} tick={{ fontSize: 10 }} />
+                  <YAxis dataKey="name" type="category" width={200} tick={{ fontSize: 11 }} interval={0} />
                   <Tooltip contentStyle={{ backgroundColor: '#1A1B1E', color: '#fff' }} cursor={{ fill: 'transparent' }} />
                   <Bar dataKey="score" fill="#228be6" radius={[0, 4, 4, 0]} />
                 </BarChart>
@@ -368,7 +370,7 @@ const Analytics = () => {
             </div>
           </Paper>
         </Grid.Col>
-        <Grid.Col span={6}>
+        <Grid.Col span={12}>
           <Paper p="md" shadow="sm" radius="md" withBorder mb="md">
             <Title order={4} mb="lg">Rolling ROI (Last 20 Bets)</Title>
             <div style={{ height: 300 }}>
@@ -389,7 +391,7 @@ const Analytics = () => {
   )
 }
 
-const Matches = () => {
+const Matches = ({ title = "Upcoming Matches", dateRange = "upcoming" }) => {
   const [matches, setMatches] = useState([]);
   const [filteredMatches, setFilteredMatches] = useState([]);
   const [selectedLeague, setSelectedLeague] = useState('all');
@@ -409,7 +411,8 @@ const Matches = () => {
   };
 
   const fetchMatches = () => {
-    axios.get('/matches/today').then(res => {
+    const endpoint = dateRange === 'today' ? '/matches/today' : '/matches/upcoming';
+    axios.get(endpoint).then(res => {
       setMatches(res.data);
       setFilteredMatches(res.data);
     });
@@ -418,7 +421,7 @@ const Matches = () => {
   useEffect(() => {
     fetchMatches();
     axios.get('/wallet').then(res => setWallet(res.data.balance));
-  }, []);
+  }, [dateRange]);
 
   useEffect(() => {
     if (selectedLeague === 'all') {
@@ -504,7 +507,7 @@ const Matches = () => {
       )}
 
       <Group justify="space-between" mb="xl">
-        <Title order={3}>Upcoming Matches <Text span size="sm" c="dimmed" fw={400}>({filteredMatches.length} matches)</Text></Title>
+        <Title order={3}>{title} <Text span size="sm" c="dimmed" fw={400}>({filteredMatches.length} matches)</Text></Title>
         <Group>
           <Select
             value={selectedLeague}
@@ -597,15 +600,19 @@ function App() {
           <Tabs value={activeTab} onChange={setActiveTab} variant="pills" radius="md">
             <Tabs.List mb="lg">
               <Tabs.Tab value="dashboard" leftSection={<IconChartLine size={16} />}>Dashboard</Tabs.Tab>
+              <Tabs.Tab value="today" leftSection={<IconBallFootball size={16} />}>Today's Matches</Tabs.Tab>
               <Tabs.Tab value="matches" leftSection={<IconBallFootball size={16} />}>Upcoming Matches</Tabs.Tab>
               <Tabs.Tab value="history" leftSection={<IconHistory size={16} />}>Betting History</Tabs.Tab>
               <Tabs.Tab value="passbook_user" leftSection={<IconHistory size={16} />}>My Passbook</Tabs.Tab>
               <Tabs.Tab value="passbook_system" leftSection={<IconHistory size={16} />}>System Passbook</Tabs.Tab>
               <Tabs.Tab value="analytics" leftSection={<IconBrain size={16} />}>Model Analytics</Tabs.Tab>
+              <Tabs.Tab value="auto_betting" leftSection={<IconChartLine size={16} />}>Auto-Betting</Tabs.Tab>
+              <Tabs.Tab value="backtest" leftSection={<IconFlask size={16} />}>Backtest Lab</Tabs.Tab>
             </Tabs.List>
 
             <Tabs.Panel value="dashboard"><DashboardHome /></Tabs.Panel>
-            <Tabs.Panel value="matches"><Matches /></Tabs.Panel>
+            <Tabs.Panel value="today"><Matches title="Today's Matches" dateRange="today" /></Tabs.Panel>
+            <Tabs.Panel value="matches"><Matches title="Upcoming Matches (Next 3 Days)" dateRange="upcoming" /></Tabs.Panel>
             <Tabs.Panel value="history">
               <Grid gutter="md">
                 <Grid.Col span={6}><BetHistory title="System Recent Bets" source="System" /></Grid.Col>
@@ -615,6 +622,8 @@ function App() {
             <Tabs.Panel value="passbook_user"><Passbook source="Manual" /></Tabs.Panel>
             <Tabs.Panel value="passbook_system"><Passbook source="System" /></Tabs.Panel>
             <Tabs.Panel value="analytics"><Analytics /></Tabs.Panel>
+            <Tabs.Panel value="auto_betting"><PerformanceAnalytics /></Tabs.Panel>
+            <Tabs.Panel value="backtest"><BacktestPage /></Tabs.Panel>
           </Tabs>
         </Container>
       </div>

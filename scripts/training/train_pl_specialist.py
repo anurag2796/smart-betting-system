@@ -129,7 +129,7 @@ def train_pl_specialist():
     )
     
     # Save model
-    model_path = 'model_pl_specialist.json'
+    model_path = 'models/model_pl_specialist.json'
     final_model.save_model(model_path)
     
     print(f"✅ Model saved to: {model_path}")
