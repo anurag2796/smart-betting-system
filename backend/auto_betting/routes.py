@@ -1,4 +1,4 @@
-"""Auto-betting routes - fixed"""
+"""Auto-betting routes - fixed with recent bets endpoint"""
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, text
@@ -20,6 +20,7 @@ async def get_db():
 async def run_auto_betting(db: AsyncSession = Depends(get_db)):
     """Run automated betting engine."""
     try:
+        # 1. Get wallet
         res = await db.execute(select(Wallet).where(Wallet.owner == "User"))
         wallet = res.scalars().first()
         if not wallet:
@@ -28,15 +29,26 @@ async def run_auto_betting(db: AsyncSession = Depends(get_db)):
             await db.commit()
             await db.refresh(wallet)
         
-        response = requests.get("http://localhost:8000/matches/today", timeout=10)
-        matches = response.json()
+        logger.info(f"Auto-betting: ${wallet.balance:.2f}")
+        
+        # 2. Fetch matches with increased timeout
+        try:
+            response = requests.get("http://localhost:8000/matches/today", timeout=30)
+            matches = response.json()
+            logger.info(f"Fetched {len(matches)} matches")
+        except Exception as e:
+            logger.error(f"Match fetch error: {e}")
+            return {"success": False, "error": str(e), "bets_placed": 0}
         
         if not matches:
            return {"success": True, "bets_placed": 0, "message": "No matches"}
         
+        # 3. Generate predictions
         engine = PredictionEngine()
         recommendations = engine.generate_predictions(matches, wallet.balance)
+        logger.info(f"Generated {len(recommendations)} bet recommendations")
         
+        # 4. Place bets
         bets_placed = []
         total_staked = 0.0
         
@@ -68,6 +80,47 @@ async def run_auto_betting(db: AsyncSession = Depends(get_db)):
     except Exception as e:
         logger.error(f"Error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/recent-bets")
+async def get_recent_bets(limit: int = 20, db: AsyncSession = Depends(get_db)):
+    """Get recent automated bets with match details."""
+    query = text("""
+        SELECT 
+            ab.id, ab.match_id, ab.placed_at, ab.settled_at,
+            ab.selected_outcome, ab.odds, ab.stake, ab.result, ab.profit,
+            ab.confidence, ab.edge, ab.expected_value,
+            ab.prediction_home, ab.prediction_draw, ab.prediction_away,
+            m.home_team, m.away_team, m.date as match_date
+        FROM automated_bets ab
+        LEFT JOIN matches m ON ab.match_id = m.id
+        ORDER BY ab.placed_at DESC
+        LIMIT :limit
+    """)
+    
+    result = await db.execute(query, {"limit": limit})
+    rows = result.fetchall()
+    
+    bets = []
+    for row in rows:
+        bets.append({
+            "id": row[0],
+            "match": f"{row[15]} vs {row[16]}" if row[15] else f"Match {row[1]}",
+            "placed_at": row[2].isoformat() if row[2] else None,
+            "settled_at": row[3].isoformat() if row[3] else None,
+            "selected_outcome": row[4],
+            "odds": float(row[5]) if row[5] else 0,
+            "stake": float(row[6]) if row[6] else 0,
+            "result": row[7],
+            "profit": float(row[8]) if row[8] else 0,
+            "confidence": float(row[9]) if row[9] else 0,
+            "edge": float(row[10]) if row[10] else 0,
+            "expected_value": float(row[11]) if row[11] else 0,
+            "prediction_home": float(row[12]) if row[12] else 0,
+            "prediction_draw": float(row[13]) if row[13] else 0,
+            "prediction_away": float(row[14]) if row[14] else 0,
+        })
+    
+    return bets
 
 @router.get("/daily-report")
 async def get_daily_report(date: str = None, db: AsyncSession = Depends(get_db)):
