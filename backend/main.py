@@ -122,6 +122,15 @@ if os.path.exists(frontend_path):
     async def read_index():
         return FileResponse(os.path.join(frontend_path, "index.html"))
 
+# Include auto-betting router
+try:
+    from backend.auto_betting.routes import router as auto_betting_router
+    app.include_router(auto_betting_router)
+    logger.info("✅ Auto-betting router included")
+except Exception as e:
+    logger.error(f"Failed to include auto-betting router: {e}")
+
+
 
 async def get_db():
     async with AsyncSessionLocal() as session:
@@ -219,6 +228,29 @@ async def get_stats(db: AsyncSession = Depends(get_db)):
         "win_rate": (wins / total_bets) if total_bets > 0 else 0,
         "avg_clv": float(avg_clv)
     }
+    try:
+        pass
+    except Exception as e:
+        logger.error(f"Error fetching stats: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/backtest-results")
+async def get_backtest_results():
+    """Get model comparison backtest results."""
+    import json
+    results_path = os.path.join(os.path.dirname(__file__), "data", "backtest_results.json")
+    
+    if not os.path.exists(results_path):
+        raise HTTPException(status_code=404, detail="Backtest results not found. Run the backtest script first.")
+    
+    try:
+        with open(results_path, 'r') as f:
+            results = json.load(f)
+        return results
+    except Exception as e:
+        logger.error(f"Error reading backtest results: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 @app.get("/stats/history")
 async def get_stats_history(limit: int = 30, db: AsyncSession = Depends(get_db)):
@@ -273,7 +305,6 @@ async def get_feature_importance(db: AsyncSession = Depends(get_db)):
         select(FeatureImportance)
         .where(FeatureImportance.model_version_id == model.id)
         .order_by(FeatureImportance.importance_score.desc())
-        .limit(20)
     )
     features = res_features.scalars().all()
     
@@ -381,15 +412,15 @@ async def get_matches(db: AsyncSession = Depends(get_db)):
     return data
 
 @app.get("/matches/today")
-async def get_matches_today(db: AsyncSession = Depends(get_db)):
-    """Get matches for today and next 3 days"""
+async def get_todays_matches(db: AsyncSession = Depends(get_db)):
+    """Get ALL matches for today (Jan 24) with results if available."""
     from datetime import datetime, timedelta
     from sqlalchemy.orm import selectinload
     
-    # Start of today
+    # Get start and end of today
     now = datetime.now()
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    end_date = today_start + timedelta(days=4) # Today + 3 days
+    today_end = today_start + timedelta(days=1)
     
     stmt = select(Match).options(
         selectinload(Match.home_team),
@@ -397,8 +428,53 @@ async def get_matches_today(db: AsyncSession = Depends(get_db)):
         selectinload(Match.odds)
     ).where(
         Match.date >= today_start,
-        Match.date < end_date,
-        Match.league_id.isnot(None)  # Only show matches with valid league_id
+        Match.date < today_end,
+        Match.league_id.isnot(None)
+    ).order_by(Match.date.asc()).limit(100)
+    
+    result = await db.execute(stmt)
+    matches = result.scalars().all()
+    
+    data = []
+    for m in matches:
+        home_name = m.home_team.name if m.home_team else "Unknown"
+        away_name = m.away_team.name if m.away_team else "Unknown"
+        
+        data.append({
+            "id": m.id,
+            "date": m.date.isoformat(),
+            "home_team": home_name,
+            "away_team": away_name,
+            "league_id": m.league_id,
+            "home_score": m.home_score,  # Result if available
+            "away_score": m.away_score,  # Result if available
+            "odds": {
+                "home": m.odds.home_win if m.odds else None,
+                "draw": m.odds.draw if m.odds else None,
+                "away": m.odds.away_win if m.odds else None
+            }
+        })
+    return data
+
+@app.get("/matches/upcoming")
+async def get_upcoming_matches(db: AsyncSession = Depends(get_db)):
+    """Get upcoming matches: incomplete matches today + next 3 days (Jan 25-27)."""
+    from datetime import datetime, timedelta
+    from sqlalchemy.orm import selectinload
+    
+    # Current time and date boundaries
+    now = datetime.now()
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    future_end = today_start + timedelta(days=4)  # Today + next 3 days
+    
+    stmt = select(Match).options(
+        selectinload(Match.home_team),
+        selectinload(Match.away_team),
+        selectinload(Match.odds)
+    ).where(
+        Match.date >= now,  # Matches from current time onwards (not completed)
+        Match.date < future_end,
+        Match.league_id.isnot(None)
     ).order_by(Match.date.asc()).limit(100)
     
     result = await db.execute(stmt)
@@ -698,3 +774,37 @@ async def trigger_training():
         return {"status": "Training complete", "model": "XGBoost"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/model/retrain")
+async def trigger_auto_retrain():
+    """
+    Trigger automated model retraining (runs auto_retrain.py script).
+    Returns immediately and executes in background.
+    """
+    import subprocess
+    import asyncio
+    
+    try:
+        # Run auto_retrain.py in background
+        script_path = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)),
+            "scripts", "maintenance", "auto_retrain.py"
+        )
+        
+        # Execute in background
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(
+            None,
+            subprocess.run,
+            ["python3", script_path],
+            {"cwd": os.path.dirname(os.path.dirname(__file__))}
+        )
+        
+        return {
+            "status": "success",
+            "message": "Model retraining triggered successfully"
+        }
+    except Exception as e:
+        logger.error(f"Failed to trigger retraining: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
