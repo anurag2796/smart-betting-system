@@ -2,12 +2,16 @@ from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, Boo
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import declarative_base, relationship
 from datetime import datetime
+import os
+
+# Tests point this at a throwaway file so they never touch the real ledger.
+DB_PATH = os.environ.get("SMART_BETS_DB", "./data/smart_bets.db")
 
 # PostgreSQL with asyncpg (Commented out)
 # DATABASE_URL = "postgresql+asyncpg://postgres:Coloreal%401@localhost:5432/smart_bets"
 
 # SQLite with aiosqlite
-DATABASE_URL = "sqlite+aiosqlite:///./data/smart_bets.db"
+DATABASE_URL = f"sqlite+aiosqlite:///{DB_PATH}"
 
 Base = declarative_base()
 
@@ -28,7 +32,7 @@ async def init_db():
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 # SYNC_DATABASE_URL = "postgresql://postgres:Coloreal%401@localhost:5432/smart_bets"
-SYNC_DATABASE_URL = "sqlite:///./data/smart_bets.db"
+SYNC_DATABASE_URL = f"sqlite:///{DB_PATH}"
 sync_engine = create_engine(SYNC_DATABASE_URL)
 SyncSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=sync_engine)
 
@@ -233,3 +237,26 @@ class DailyStats(Base):
     daily_profit = Column(Float, default=0.0)
     bankroll = Column(Float, default=0.0)
     roi = Column(Float, default=0.0)
+
+
+class AutomatedBet(Base):
+    """Bets from the older auto-betting engine (backend/auto_betting), which queries this table with raw SQL."""
+    __tablename__ = "automated_bets"
+    id = Column(Integer, primary_key=True, index=True)
+    match_id = Column(Integer, ForeignKey("matches.id"), index=True)
+    prediction_home = Column(Float)
+    prediction_draw = Column(Float)
+    prediction_away = Column(Float)
+    selected_outcome = Column(String)
+    confidence = Column(Float)
+    edge = Column(Float)
+    expected_value = Column(Float)
+    kelly_fraction = Column(Float)
+    stake = Column(Float)
+    odds = Column(Float)
+    placed_at = Column(DateTime, default=datetime.utcnow)
+    settled_at = Column(DateTime, nullable=True)
+    result = Column(String, nullable=True)
+    profit = Column(Float, nullable=True)
+    bankroll_before = Column(Float)
+    bankroll_after = Column(Float, nullable=True)

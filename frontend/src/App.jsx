@@ -7,6 +7,7 @@ import axios from 'axios';
 import '@mantine/core/styles.css';
 import BacktestPage from './pages/BacktestPage';
 import PerformanceAnalytics from './pages/PerformanceAnalytics';
+import ModelV2 from './pages/ModelV2';
 
 // --- COMPONENTS ---
 
@@ -327,7 +328,7 @@ const Analytics = () => {
 
   return (
     <div style={{ paddingTop: 20 }}>
-      {model && (
+      {model && model.type && (
         <Paper p="xl" radius="md" withBorder mb={30} bg="var(--mantine-color-dark-6)">
           <Group>
             <IconBrain size={32} color="var(--mantine-color-blue-4)" />
@@ -577,11 +578,11 @@ const Matches = ({ title = "Upcoming Matches", dateRange = "upcoming" }) => {
 };
 
 function App() {
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTab] = useState('model_v2');
 
   return (
     <MantineProvider defaultColorScheme="dark">
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', background: 'var(--mantine-color-body)' }}>
         <Paper p="md" radius={0} style={{ borderBottom: '1px solid #373A40' }}>
           <Container size="xl">
             <Group justify="space-between">
@@ -599,6 +600,7 @@ function App() {
         <Container size="xl" style={{ flex: 1, paddingTop: 20 }}>
           <Tabs value={activeTab} onChange={setActiveTab} variant="pills" radius="md">
             <Tabs.List mb="lg">
+              <Tabs.Tab value="model_v2" leftSection={<IconBrain size={16} />}>Model v2</Tabs.Tab>
               <Tabs.Tab value="dashboard" leftSection={<IconChartLine size={16} />}>Dashboard</Tabs.Tab>
               <Tabs.Tab value="today" leftSection={<IconBallFootball size={16} />}>Today's Matches</Tabs.Tab>
               <Tabs.Tab value="matches" leftSection={<IconBallFootball size={16} />}>Upcoming Matches</Tabs.Tab>
@@ -610,6 +612,7 @@ function App() {
               <Tabs.Tab value="backtest" leftSection={<IconFlask size={16} />}>Backtest Lab</Tabs.Tab>
             </Tabs.List>
 
+            <Tabs.Panel value="model_v2"><ModelV2 /></Tabs.Panel>
             <Tabs.Panel value="dashboard"><DashboardHome /></Tabs.Panel>
             <Tabs.Panel value="today"><Matches title="Today's Matches" dateRange="today" /></Tabs.Panel>
             <Tabs.Panel value="matches"><Matches title="Upcoming Matches (Next 3 Days)" dateRange="upcoming" /></Tabs.Panel>

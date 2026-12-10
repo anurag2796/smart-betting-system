@@ -23,52 +23,15 @@ async def stream_live_odds():
         try:
             await asyncio.sleep(2)  # Stream every 2 seconds
             
-            # Fetch latest odds
-            async with AsyncSessionLocal() as db:
-                from sqlalchemy.orm import selectinload
-                from datetime import datetime, timedelta
-                
-                cutoff = datetime.utcnow() - timedelta(days=7)
-                stmt = select(Match).options(
-                    selectinload(Match.home_team),
-                    selectinload(Match.away_team),
-                    selectinload(Match.odds)
-                ).filter(Match.date >= cutoff).order_by(Match.date.desc()).limit(10)
-                
-                result = await db.execute(stmt)
-                matches = result.scalars().all()
-                
-                odds_data = []
-                for m in matches:
-                    if not m.odds:
-                        continue
-                    
-                    home_name = m.home_team.name if m.home_team else "Unknown"
-                    away_name = m.away_team.name if m.away_team else "Unknown"
-                    
-                    # Simple mock probabilities (in production, use ML model)
-                    import random
-                    home_prob = random.uniform(0.25, 0.65)
-                    draw_prob = random.uniform(0.2, 0.35)
-                    away_prob = 1 - home_prob - draw_prob
-                    
-                    ev_h = (home_prob * m.odds.home_win) - 1
-                    
-                    odds_data.append({
-                        'match': f"{home_name} vs {away_name}",
-                        'match_id': m.id,
-                        'home_odds': m.odds.home_win,
-                        'draw_odds': m.odds.draw,
-                        'away_odds': m.odds.away_win,
-                        'edge': ev_h,
-                        'recommendation': f"BET HOME ({home_name})" if ev_h > 0.1 else "NO BET"
-                    })
-                
-                # Broadcast to all connected clients
-                if odds_data:
-                    await broadcast_odds_update(odds_data)
-                    logger.debug(f"Streamed {len(odds_data)} matches")
-                    
+            # Model predictions for upcoming fixtures (see backend/model_v2)
+            from .model_v2.routes import live_rows
+            odds_data = live_rows(limit=10)
+
+            # Broadcast to all connected clients
+            if odds_data:
+                await broadcast_odds_update(odds_data)
+                logger.debug(f"Streamed {len(odds_data)} matches")
+
         except Exception as e:
             logger.error(f"Error in odds streaming: {e}")
             await asyncio.sleep(5)  # Wait longer on error
@@ -121,6 +84,10 @@ if os.path.exists(frontend_path):
     @app.get("/app")
     async def read_index():
         return FileResponse(os.path.join(frontend_path, "index.html"))
+
+# Model v2: walk-forward model, honest backtest, upcoming predictions
+from backend.model_v2.routes import router as model_v2_router
+app.include_router(model_v2_router)
 
 # Include auto-betting router
 try:
@@ -637,15 +604,6 @@ async def get_passbook(owner: str = "User", db: AsyncSession = Depends(get_db)):
     
     ledger = []
     
-    # Initial Deposit
-    running_balance = 10000.0 # Starting seed
-    ledger.append({
-        "date": "2024-01-01T00:00:00", # Arbitrary start
-        "description": "Initial Deposit",
-        "debit": 0,
-        "credit": 10000.0,
-        "balance": 10000.0
-    })
     
     # Process Bets chronologically
     # We need to interleave Placed (Debit) and Settled (Credit) events
@@ -686,6 +644,17 @@ async def get_passbook(owner: str = "User", db: AsyncSession = Depends(get_db)):
             
     # Sort by time
     events.sort(key=lambda x: x["time"])
+
+    # Opening deposit: whatever makes the replayed events end at the wallet's balance
+    running_balance = wallet.balance + sum(e["amount"] for e in events if e["type"] == "DEBIT") \
+        - sum(e["amount"] for e in events if e["type"] == "CREDIT")
+    ledger.append({
+        "date": (events[0]["time"].isoformat() if events else datetime.utcnow().isoformat()),
+        "description": "Initial Deposit",
+        "debit": 0,
+        "credit": round(running_balance, 2),
+        "balance": round(running_balance, 2)
+    })
     
     # Build Ledger
     for e in events:
@@ -711,56 +680,10 @@ async def get_passbook(owner: str = "User", db: AsyncSession = Depends(get_db)):
     return ledger.reverse() or ledger # Show newest first
 
 @app.get("/live-odds")
-async def get_live_odds(db: AsyncSession = Depends(get_db)):
-    """Mock live odds endpoint for frontend - returns recent upcoming matches"""
-    from sqlalchemy.orm import selectinload
-    from datetime import datetime, timedelta
-    
-    # Get matches from the last 7 days or future matches
-    cutoff = datetime.utcnow() - timedelta(days=7)
-    
-    stmt = select(Match).options(
-        selectinload(Match.home_team),
-        selectinload(Match.away_team),
-        selectinload(Match.odds)
-    ).filter(Match.date >= cutoff).order_by(Match.date.desc()).limit(10)
-    
-    result = await db.execute(stmt)
-    matches = result.scalars().all()
-    
-    analyzed_matches = []
-    for m in matches:
-        if not m.odds:
-            continue
-            
-        home_name = m.home_team.name if m.home_team else "Unknown"
-        away_name = m.away_team.name if m.away_team else "Unknown"
-        
-        # Simple mock probabilities for demo (in production, use XGBoost)
-        import random
-        home_prob = random.uniform(0.25, 0.65)
-        draw_prob = random.uniform(0.2, 0.35)
-        away_prob = 1 - home_prob - draw_prob
-        
-        ev_h = (home_prob * m.odds.home_win) - 1
-        ev_a = (away_prob * m.odds.away_win) - 1
-        
-        recommendation = "NO BET"
-        if ev_h > 0.1:
-            recommendation = f"BET HOME ({home_name})"
-        elif ev_a > 0.1:
-            recommendation = f"BET AWAY ({away_name})"
-        
-        analyzed_matches.append({
-            "match": f"{home_name} vs {away_name}",
-            "match_id": m.id,
-            "odds": f"{m.odds.home_win:.2f} | {m.odds.draw:.2f} | {m.odds.away_win:.2f}",
-            "ai_prob": f"{home_prob:.2f} | {draw_prob:.2f} | {away_prob:.2f}",
-            "ev": f"H:{ev_h:.2f} A:{ev_a:.2f}",
-            "recommendation": recommendation
-        })
-    
-    return analyzed_matches
+async def get_live_odds():
+    """Upcoming fixtures with model probabilities and any virtual value bet."""
+    from .model_v2.routes import live_rows
+    return live_rows()
 
 @app.post("/train")
 async def trigger_training():

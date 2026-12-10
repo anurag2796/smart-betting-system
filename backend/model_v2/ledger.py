@@ -1,0 +1,188 @@
+"""Keep the dashboard's database in step with the data and run the paper-trading loop.
+
+1. sync_matches: every played match and upcoming fixture goes into SQLite
+   (teams, matches with scores, Bet365 prices).
+2. settle: pending virtual bets are settled against results, with closing-line
+   value recorded from the closing prices.
+3. place: flagged fixtures get a virtual bet sized by quarter Kelly on the
+   current virtual balance. Nothing here touches real money or a bookmaker.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+
+import numpy as np
+import pandas as pd
+from sqlalchemy import select
+
+from ..database import (Base, Bet, DailyStats, FeatureImportance, Match, ModelVersion, Odds, SyncSessionLocal,
+                        Team, Wallet, sync_engine)
+from .data import LEAGUES, fair_probs, load_fixtures, load_matches
+from .train import OUT_DIR, PARAMS, ROUNDS, START_BANK
+
+SIDE = {"home": "H", "draw": "D", "away": "A"}
+BOOKMAKER = "Bet365 (football-data.co.uk)"
+
+
+def _team_ids(session, names) -> dict:
+    have = {t.name: t.id for t in session.execute(select(Team)).scalars()}
+    for name in sorted(set(names) - set(have)):
+        t = Team(name=name)
+        session.add(t)
+        session.flush()
+        have[name] = t.id
+    return have
+
+
+def sync_matches(matches: pd.DataFrame | None = None, fixtures: pd.DataFrame | None = None) -> dict:
+    Base.metadata.create_all(sync_engine)
+    matches = load_matches() if matches is None else matches
+    fixtures = load_fixtures() if fixtures is None else fixtures
+    added = updated = 0
+    with SyncSessionLocal() as s:
+        teams = _team_ids(s, list(matches.home) + list(matches.away) + list(fixtures.get("home", [])) + list(fixtures.get("away", [])))
+        existing = {(m.date, m.home_team_id, m.away_team_id): m for m in s.execute(select(Match)).scalars()}
+        rows = [(r, True) for r in matches.itertuples()] + [(r, False) for r in fixtures.itertuples()]
+        for r, played in rows:
+            key = (r.date.to_pydatetime(), teams[r.home], teams[r.away])
+            m = existing.get(key)
+            if m is None:
+                m = Match(date=key[0], home_team_id=key[1], away_team_id=key[2], league_id=LEAGUES[r.div][1])
+                s.add(m)
+                s.flush()
+                existing[key] = m
+                if r.book_h == r.book_h:
+                    s.add(Odds(match_id=m.id, bookmaker=BOOKMAKER, home_win=float(r.book_h),
+                               draw=float(r.book_d), away_win=float(r.book_a)))
+                added += 1
+            if played and m.full_time_result is None:
+                m.home_score, m.away_score = int(r.hg), int(r.ag)
+                m.full_time_result = "HDA"[int(r.res)]
+                updated += 1
+        s.commit()
+    return {"matches_added": added, "results_filled": updated}
+
+
+def _wallet(s) -> Wallet:
+    w = s.execute(select(Wallet).where(Wallet.owner == "System")).scalars().first()
+    if w is None:
+        w = Wallet(owner="System", balance=START_BANK)
+        s.add(w)
+        s.flush()
+    return w
+
+
+def settle() -> dict:
+    """Settle pending virtual bets whose match has a result."""
+    matches = load_matches()
+    close = {(r.date.to_pydatetime(), r.home, r.away): (r.close_h, r.close_d, r.close_a) for r in matches.itertuples()}
+    n = 0
+    with SyncSessionLocal() as s:
+        w = _wallet(s)
+        for b in s.execute(select(Bet).where(Bet.status == "PENDING", Bet.source == "System")).scalars():
+            m = b.match
+            if m is None or m.full_time_result is None:
+                continue
+            won = m.full_time_result == b.bet_type
+            b.status = "WON" if won else "LOST"
+            b.profit = b.stake * (b.odds_taken - 1) if won else -b.stake
+            if won:
+                w.balance += b.stake * b.odds_taken  # stake was taken when the bet was placed
+            c = close.get((m.date, m.home_team.name, m.away_team.name))
+            if c and all(x == x for x in c):
+                q = fair_probs(*c)["HDA".index(b.bet_type)]
+                b.closing_odds = float(c["HDA".index(b.bet_type)])
+                b.clv = float(q * b.odds_taken - 1)
+            b.settled_at = dt.datetime.utcnow()
+            n += 1
+        s.commit()
+        _daily_stats(s)
+    return {"settled": n}
+
+
+def place() -> dict:
+    """Place virtual bets on flagged fixtures (once per fixture)."""
+    path = os.path.join(OUT_DIR, "predictions.json")
+    if not os.path.exists(path):
+        return {"placed": 0}
+    with open(path) as f:
+        fixtures = json.load(f)["fixtures"]
+    placed = 0
+    with SyncSessionLocal() as s:
+        w = _wallet(s)
+        teams = {t.name: t.id for t in s.execute(select(Team)).scalars()}
+        for fx in fixtures:
+            pick = next((fx[k] for k in ("sharp_value", "model_value") if fx.get(k) and fx[k]["bet"]), None)
+            if pick is None or fx["home"] not in teams or fx["away"] not in teams:
+                continue
+            m = s.execute(select(Match).where(Match.date == dt.datetime.fromisoformat(fx["date"]),
+                                              Match.home_team_id == teams[fx["home"]],
+                                              Match.away_team_id == teams[fx["away"]])).scalars().first()
+            if m is None or m.full_time_result is not None:
+                continue
+            if s.execute(select(Bet).where(Bet.match_id == m.id, Bet.source == "System")).scalars().first():
+                continue
+            stake = round(w.balance * pick["stake"] / START_BANK, 2)
+            if stake < 1:
+                continue
+            s.add(Bet(match_id=m.id, bet_type=SIDE[pick["pick"]], stake=stake,
+                      odds_taken=pick["price"], status="PENDING", source="System"))
+            w.balance -= stake
+            placed += 1
+        s.commit()
+    return {"placed": placed}
+
+
+def _daily_stats(s) -> None:
+    bets = [b for b in s.execute(select(Bet).where(Bet.source == "System", Bet.status != "PENDING")).scalars()]
+    s.query(DailyStats).delete()
+    staked = profit = 0.0
+    by_day: dict = {}
+    for b in sorted(bets, key=lambda b: b.settled_at or b.placed_at):
+        day = (b.match.date if b.match else b.settled_at).replace(hour=0, minute=0, second=0, microsecond=0)
+        by_day.setdefault(day, []).append(b)
+    for day in sorted(by_day):
+        g = by_day[day]
+        staked += sum(b.stake for b in g)
+        profit += sum(b.profit for b in g)
+        s.add(DailyStats(date=day, total_bets=len(g), daily_profit=round(sum(b.profit for b in g), 2),
+                         bankroll=round(START_BANK + profit, 2), roi=round(100 * profit / staked, 2) if staked else 0.0))
+    s.commit()
+
+
+def record_model() -> dict:
+    """Store the trained model's summary so the Analytics tab shows it (once per training run)."""
+    path = os.path.join(OUT_DIR, "report.json")
+    if not os.path.exists(path):
+        return {"model_recorded": False}
+    with open(path) as f:
+        rep = json.load(f)
+    built = dt.datetime.strptime(rep["generated"], "%Y-%m-%d %H:%M")
+    with SyncSessionLocal() as s:
+        if s.execute(select(ModelVersion).where(ModelVersion.created_at == built)).scalars().first():
+            return {"model_recorded": False}
+        mv = ModelVersion(created_at=built, model_type="model_v2_market_xgb",
+                          hyperparameters=json.dumps({**PARAMS, "rounds": ROUNDS}),
+                          training_dataset_size=rep["data"]["matches"],
+                          validation_log_loss=rep["accuracy"]["validation"]["log_loss"]["model"])
+        s.add(mv)
+        s.flush()
+        s.add_all([FeatureImportance(model_version_id=mv.id, feature_name=k, importance_score=float(v))
+                   for k, v in rep["feature_importance"].items()])
+        s.commit()
+    return {"model_recorded": True}
+
+
+def run() -> dict:
+    Base.metadata.create_all(sync_engine)
+    out = record_model()
+    out.update(sync_matches())
+    out.update(settle())
+    out.update(place())
+    return out
+
+
+if __name__ == "__main__":
+    print(run())
