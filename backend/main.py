@@ -60,14 +60,29 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Smart Bets API - Modernized", version="2.0.0", lifespan=lifespan)
 
-# CORS
+# CORS: only the local dashboard may read responses
+from .origins import ALLOWED_ORIGINS
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def reject_cross_site_writes(request, call_next):
+    """CORS does not stop a plain cross-site POST from running, so refuse writes from other sites here.
+
+    Requests without an Origin header (curl, scripts on this machine) are allowed; the server listens on 127.0.0.1.
+    """
+    from fastapi.responses import JSONResponse
+    origin = request.headers.get("origin")
+    if request.method not in ("GET", "HEAD", "OPTIONS") and origin and origin not in ALLOWED_ORIGINS:
+        return JSONResponse({"detail": "origin not allowed"}, status_code=403)
+    return await call_next(request)
 
 # Integrate Socket.IO with FastAPI
 import socketio

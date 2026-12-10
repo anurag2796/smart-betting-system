@@ -165,3 +165,19 @@ def test_paper_trading_places_once_then_settles_with_clv(tmp_path, monkeypatch):
         assert b.clv == pytest.approx(fair_probs(2.2, 3.4, 3.3)[0] * 2.5 - 1)
         assert s.execute(select(Wallet).where(Wallet.owner == "System")).scalar_one().balance == pytest.approx(1030.0)
     assert user_balance() == before  # the person's own wallet is never used
+
+
+def test_writes_from_other_sites_are_refused(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from backend.main import app
+    from backend.model_v2 import routes
+    monkeypatch.setattr(routes, "_run_refresh", lambda all_seasons: None)  # don't download anything
+    c = TestClient(app)
+    evil = c.post("/api/v2/refresh", headers={"Origin": "https://evil.example"})
+    assert evil.status_code == 403
+    assert c.post("/bets/manual", headers={"Origin": "https://evil.example"}, json={}).status_code == 403
+    ok = c.post("/api/v2/refresh", headers={"Origin": "http://127.0.0.1:5173"})
+    assert ok.status_code == 200
+    routes._refresh["running"] = False
+    assert c.get("/api/v2/wallet", headers={"Origin": "https://evil.example"}).headers.get("access-control-allow-origin") is None

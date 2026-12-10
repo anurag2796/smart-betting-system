@@ -3,6 +3,8 @@ WebSocket handler for real-time data streaming
 Provides live odds updates, wallet changes, and bet confirmations
 """
 import socketio
+
+from .origins import ALLOWED_ORIGINS
 import asyncio
 from typing import Dict, Any
 import logging
@@ -12,7 +14,7 @@ logger = logging.getLogger(__name__)
 # Create Socket.IO server
 sio = socketio.AsyncServer(
     async_mode='asgi',
-    cors_allowed_origins='*',
+    cors_allowed_origins=ALLOWED_ORIGINS,
     logger=True,
     engineio_logger=True
 )

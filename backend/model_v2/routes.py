@@ -5,11 +5,14 @@ import asyncio
 import json
 import os
 import threading
+import logging
 import time
 
 from fastapi import APIRouter, HTTPException
 
 from .train import OUT_DIR
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v2", tags=["model-v2"])
 
@@ -81,8 +84,9 @@ def _run_refresh(all_seasons: bool) -> None:
         train_main()
         result.update(ledger_run())
         _refresh["result"] = result
-    except Exception as e:  # surfaced through /refresh/status
-        _refresh["error"] = repr(e)
+    except Exception:
+        logger.exception("model_v2 refresh failed")
+        _refresh["error"] = "refresh failed; see the server log"
     finally:
         _refresh["running"] = False
         _refresh["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
