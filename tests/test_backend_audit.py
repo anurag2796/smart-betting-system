@@ -163,3 +163,17 @@ async def test_passbook_rows_are_rounded_to_cents():
     for r in rows:
         for k in ("debit", "credit", "balance"):
             assert r[k] == round(r[k], 2), (k, r)
+
+
+async def test_cannot_cancel_a_bet_after_the_match_has_a_result():
+    await _wallets(user=1000.0)
+    mid = await _match(hours_from_now=-48, result="A")
+    async with AsyncSessionLocal() as s:
+        b = Bet(match_id=mid, bet_type="H", stake=100.0, odds_taken=2.0, status="PENDING", source="Manual")
+        s.add(b)
+        await s.commit()
+        bet_id = b.id
+    async with _client() as c:
+        r = await c.post(f"/bets/{bet_id}/cancel")
+    assert r.status_code == 400, r.text
+    assert await _balance("User") == 1000.0

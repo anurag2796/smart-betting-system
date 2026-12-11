@@ -591,6 +591,11 @@ async def cancel_bet(bet_id: int, db: AsyncSession = Depends(get_db)):
          
     if bet.status != "PENDING":
         raise HTTPException(status_code=400, detail="Cannot cancel settled bet")
+
+    # A refund is only for bets on matches that have not started; after that the result decides the bet.
+    match = await db.get(Match, bet.match_id)
+    if match is not None and (match.full_time_result is not None or match.date <= datetime.utcnow()):
+        raise HTTPException(status_code=400, detail="Match has started; the bet can no longer be cancelled")
     
     # Refund
     owner = "User" if bet.source == "Manual" else "System"
