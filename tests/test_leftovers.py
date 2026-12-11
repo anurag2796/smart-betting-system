@@ -274,3 +274,61 @@ async def test_auto_settle_without_a_wallet_changes_nothing():
     assert r.status_code == 404, r.text
     async with AsyncSessionLocal() as s:
         assert (await s.execute(select(AutomatedBet))).scalars().one().result is None
+
+
+# ---- cash-out / cancel ----------------------------------------------------------------------------------------
+
+async def _manual_bet(hours_from_now=24, stake=100.0):
+    mid = await _match(hours_from_now=hours_from_now)
+    async with AsyncSessionLocal() as s:
+        b = Bet(match_id=mid, bet_type="H", stake=stake, odds_taken=2.0, status="PENDING", source="Manual")
+        s.add(b)
+        await s.commit()
+        return b.id
+
+
+async def _drop_wallet(owner):
+    from sqlalchemy import delete
+    from backend.database import Wallet
+    async with AsyncSessionLocal() as s:
+        await s.execute(delete(Wallet).where(Wallet.owner == owner))
+        await s.commit()
+
+
+async def _bet_status(bet_id):
+    async with AsyncSessionLocal() as s:
+        return (await s.get(Bet, bet_id)).status
+
+
+@pytest.mark.parametrize("action", ["cashout", "cancel"])
+async def test_cashout_and_cancel_without_a_wallet_return_an_error_and_change_nothing(action):
+    await _wallets(user=1000.0)
+    bet_id = await _manual_bet()
+    await _drop_wallet("User")
+    async with _client() as c:
+        r = await c.post(f"/bets/{bet_id}/{action}")
+    assert r.status_code == 404, r.text
+    assert "wallet" in r.json()["detail"].lower()
+    assert await _bet_status(bet_id) == "PENDING"
+
+
+async def test_two_cashouts_of_one_bet_pay_once():
+    import asyncio
+    await _wallets(user=1000.0)
+    bet_id = await _manual_bet()
+    async with _client() as c:
+        rs = await asyncio.gather(*[c.post(f"/bets/{bet_id}/cashout") for _ in range(3)])
+    assert sorted(r.status_code for r in rs) == [200, 400, 400], [r.text for r in rs]
+    paid = next(r for r in rs if r.status_code == 200).json()["cashout_value"]
+    assert await _balance("User") == pytest.approx(1000.0 + paid)
+
+
+async def test_cashout_races_with_cancel_pay_once():
+    import asyncio
+    await _wallets(user=1000.0)
+    bet_id = await _manual_bet()
+    async with _client() as c:
+        rs = await asyncio.gather(c.post(f"/bets/{bet_id}/cashout"), c.post(f"/bets/{bet_id}/cancel"))
+    assert sorted(r.status_code for r in rs) == [200, 400], [r.text for r in rs]
+    bal = await _balance("User")
+    assert bal in (pytest.approx(1095.0), pytest.approx(1100.0))

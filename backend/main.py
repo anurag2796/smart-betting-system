@@ -557,55 +557,54 @@ async def place_manual_bet(bet_req: ManualBetRequest, db: AsyncSession = Depends
 
 @app.post("/bets/{bet_id}/cashout")
 async def cashout_bet(bet_id: int, db: AsyncSession = Depends(get_db)):
-    """Cashout a bet dynamically"""
-    from datetime import datetime
+    """Cashout a bet dynamically.
+
+    The bet is claimed with a conditional update (PENDING -> CASHOUT), so it can be paid only once,
+    and nothing changes if the owner's wallet does not exist.
+    """
     from sqlalchemy.orm import selectinload
     from .cashout import calculate_cashout_value
-    
+    from .wallet_ops import claim_pending_bet, credit_wallet, owner_for
+
     # 1. Get Bet with Match info
     stmt = select(Bet).options(selectinload(Bet.match)).where(Bet.id == bet_id)
     res = await db.execute(stmt)
     bet = res.scalars().first()
-    
+
     if not bet:
         raise HTTPException(status_code=404, detail="Bet not found")
-        
+
     if bet.status != "PENDING":
         raise HTTPException(status_code=400, detail="Bet is already settled or cashed out")
-        
+    if bet.match is None:
+        raise HTTPException(status_code=404, detail="Match not found")
+
     # 2. Calculate Value
     value = calculate_cashout_value(bet.stake, bet.odds_taken, bet.bet_type, bet.match.date)
-    
-    # 3. Update Wallet
-    # Assuming User wallet if Manual, System if System. 
-    # Logic: Owner matches source? 
-    # For now, simplistic: Manual -> User, System -> System
-    owner = "User" if bet.source == "Manual" else "System"
-    
-    res_wallet = await db.execute(select(Wallet).where(Wallet.owner == owner))
-    wallet = res_wallet.scalars().first()
-    
-    if wallet:
-        wallet.balance += value
-        
-    # 4. Update Bet
-    bet.status = "CASHOUT"
-    bet.profit = value - bet.stake # Net profit (usually negative if early cashout)
-    bet.settled_at = datetime.utcnow()
-    
+
+    # 3. Claim the bet, then pay the wallet that staked it (Manual -> User, otherwise System)
+    owner = owner_for(bet)
+    if not await claim_pending_bet(db, bet.id, "CASHOUT", value - bet.stake):  # net profit, usually negative
+        await db.rollback()
+        raise HTTPException(status_code=400, detail="Bet is already settled or cashed out")
+    if not await credit_wallet(db, owner, value):
+        await db.rollback()
+        raise HTTPException(status_code=404, detail=f"Wallet not found for {owner}; bet unchanged")
     await db.commit()
-    
-    return {"status": "success", "cashout_value": value, "new_balance": wallet.balance if wallet else 0}
+
+    new_balance = await db.scalar(select(Wallet.balance).where(Wallet.owner == owner))
+    return {"status": "success", "cashout_value": value, "new_balance": new_balance}
 
 @app.post("/bets/{bet_id}/cancel")
 async def cancel_bet(bet_id: int, db: AsyncSession = Depends(get_db)):
-    """Cancel a bet before match starts (Full Refund)"""
+    """Cancel a bet before match starts (Full Refund). Refunds once; nothing changes without a wallet."""
     from datetime import datetime
-    
+    from .wallet_ops import claim_pending_bet, credit_wallet, owner_for
+
     bet = await db.get(Bet, bet_id)
     if not bet:
          raise HTTPException(status_code=404, detail="Bet not found")
-         
+
     if bet.status != "PENDING":
         raise HTTPException(status_code=400, detail="Cannot cancel settled bet")
 
@@ -613,20 +612,20 @@ async def cancel_bet(bet_id: int, db: AsyncSession = Depends(get_db)):
     match = await db.get(Match, bet.match_id)
     if match is not None and (match.full_time_result is not None or match.date <= datetime.utcnow()):
         raise HTTPException(status_code=400, detail="Match has started; the bet can no longer be cancelled")
-    
-    # Refund
-    owner = "User" if bet.source == "Manual" else "System"
-    res_wallet = await db.execute(select(Wallet).where(Wallet.owner == owner))
-    wallet = res_wallet.scalars().first()
-    
-    if wallet:
-        wallet.balance += bet.stake
-        
-    bet.status = "CANCELLED"
-    bet.settled_at = datetime.utcnow()
+
+    # Claim the bet, then refund the wallet that staked it
+    owner = owner_for(bet)
+    refund = bet.stake
+    if not await claim_pending_bet(db, bet.id, "CANCELLED", 0.0):
+        await db.rollback()
+        raise HTTPException(status_code=400, detail="Cannot cancel settled bet")
+    if not await credit_wallet(db, owner, refund):
+        await db.rollback()
+        raise HTTPException(status_code=404, detail=f"Wallet not found for {owner}; bet unchanged")
     await db.commit()
-    
-    return {"status": "success", "refund": bet.stake, "new_balance": wallet.balance if wallet else 0}
+
+    new_balance = await db.scalar(select(Wallet.balance).where(Wallet.owner == owner))
+    return {"status": "success", "refund": refund, "new_balance": new_balance}
 
 @app.get("/passbook")
 async def get_passbook(owner: str = "User", db: AsyncSession = Depends(get_db)):
