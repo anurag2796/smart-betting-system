@@ -133,3 +133,16 @@ async def test_execution_service_sizes_stakes_from_the_system_wallet(monkeypatch
     monkeypatch.setattr(svc, "calculate_kelly", lambda bankroll, prob, odds, fraction=0.25: seen.append(bankroll) or 0.0)
     await svc.process_signal(json.dumps({"odds": 2.0, "model_prob": 0.6, "selection": "H"}))
     assert seen == [500.0]
+
+
+async def test_v2_wallet_does_not_count_cancelled_bets_as_settled():
+    await _wallets()
+    mid = await _match()
+    async with AsyncSessionLocal() as s:
+        s.add_all([Bet(match_id=mid, bet_type="H", stake=10, odds_taken=2.0, status="CANCELLED", source="System"),
+                   Bet(match_id=mid, bet_type="H", stake=10, odds_taken=2.0, status="WON", profit=10.0, source="System"),
+                   Bet(match_id=mid, bet_type="H", stake=10, odds_taken=2.0, status="PENDING", source="System")])
+        await s.commit()
+    async with _client() as c:
+        body = (await c.get("/api/v2/wallet")).json()
+    assert (body["pending"], body["settled"], body["profit"]) == (1, 1, 10.0)
