@@ -42,7 +42,7 @@ function PerformanceAnalytics() {
         setLoading(true);
         try {
             const res = await axios.post('/betting/auto-run');
-            alert(`✅ Auto-betting complete!\nBets placed: ${res.data.betsplaced}\nTotal staked: $${res.data.total_staked}\nBankroll: $${res.data.bankroll_remaining}`);
+            alert(`✅ Auto-betting complete!\nBets placed: ${res.data.bets_placed}\nTotal staked: $${res.data.total_staked}\nBankroll: $${res.data.bankroll_remaining}`);
             fetchReport();
             fetchAutoBets();
         } catch (error) {
