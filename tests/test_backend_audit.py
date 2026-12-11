@@ -177,3 +177,28 @@ async def test_cannot_cancel_a_bet_after_the_match_has_a_result():
         r = await c.post(f"/bets/{bet_id}/cancel")
     assert r.status_code == 400, r.text
     assert await _balance("User") == 1000.0
+
+
+async def test_auto_run_twice_does_not_bet_the_same_match_twice(monkeypatch):
+    from backend.auto_betting import routes
+    await _wallets(user=1000.0)
+    mid = await _match(hours_from_now=0)
+    async with AsyncSessionLocal() as s:
+        m = await s.get(Match, mid)
+        m.date = dt.datetime.now().replace(hour=23, minute=59, second=0, microsecond=0)
+        await s.commit()
+
+    class FakeEngine:
+        def generate_predictions(self, matches, bankroll):
+            return [{"match_id": mid, "home_team": "H", "away_team": "A", "selected_outcome": "H",
+                     "prediction_home": 0.6, "prediction_draw": 0.2, "prediction_away": 0.2, "confidence": 0.6,
+                     "edge": 0.1, "expected_value": 0.2, "odds": 2.0, "stake": 30.0, "kelly_fraction": 0.25}]
+
+    monkeypatch.setattr(routes, "PredictionEngine", FakeEngine)
+    async with _client() as c:
+        await c.post("/betting/auto-run")
+        await c.post("/betting/auto-run")
+    async with AsyncSessionLocal() as s:
+        n = len((await s.execute(select(AutomatedBet).where(AutomatedBet.match_id == mid))).scalars().all())
+    assert n == 1
+    assert await _balance("User") == 970.0

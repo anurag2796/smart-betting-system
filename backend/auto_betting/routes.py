@@ -123,6 +123,12 @@ async def run_auto_betting(db: AsyncSession = Depends(get_db)):
             if wallet.balance < rec['stake']:
                 logger.warning(f"Insufficient funds for recommended bet on {rec['home_team']}")
                 break
+
+            # One bet per match: running the engine again must not stake the same match a second time
+            already = await db.execute(text("SELECT 1 FROM automated_bets WHERE match_id = :mid LIMIT 1"),
+                                       {"mid": rec['match_id']})
+            if already.first() is not None:
+                continue
             
             sql = text("""INSERT INTO automated_bets (match_id, prediction_home, prediction_draw, 
                 prediction_away, selected_outcome, confidence, edge, expected_value, kelly_fraction, 
