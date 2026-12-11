@@ -656,7 +656,19 @@ async def get_passbook(owner: str = "User", db: AsyncSession = Depends(get_db)):
                 "amount": payout,
                 "description": f"Bet Settled: {b.status} (ID: {b.id})"
             })
-            
+
+    # The auto-betting engine (backend/auto_betting) also stakes from and pays into the User wallet,
+    # but keeps its bets in automated_bets. Without them the opening deposit below would absorb its money.
+    if owner == "User":
+        from .database import AutomatedBet
+        for ab in (await db.execute(select(AutomatedBet).order_by(AutomatedBet.placed_at.asc()))).scalars():
+            events.append({"time": ab.placed_at, "type": "DEBIT", "amount": ab.stake,
+                           "description": f"Auto Bet Placed: {ab.selected_outcome} (Auto ID: {ab.id})"})
+            if ab.result in ("WON", "VOID") and ab.profit is not None:
+                events.append({"time": ab.settled_at or ab.placed_at, "type": "CREDIT",
+                               "amount": ab.stake + ab.profit,
+                               "description": f"Auto Bet Settled: {ab.result} (Auto ID: {ab.id})"})
+
     # Sort by time
     events.sort(key=lambda x: x["time"])
 

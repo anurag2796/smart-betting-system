@@ -181,3 +181,170 @@ def test_writes_from_other_sites_are_refused(monkeypatch):
     assert ok.status_code == 200
     routes._refresh["running"] = False
     assert c.get("/api/v2/wallet", headers={"Origin": "https://evil.example"}).headers.get("access-control-allow-origin") is None
+
+
+def test_a_result_never_reaches_another_game_on_the_same_date():
+    m = _matches()
+    first = 30  # three games per date: rows 30, 31, 32 share a date
+    assert m.date[first] == m.date[first + 2] != m.date[first - 1]
+    base, _ = F.build(m)
+    changed = m.copy()
+    changed.loc[first, ["hg", "ag"]] = [9, 0]
+    after, _ = F.build(changed)
+    cols = [c for c in F.FEATURES if c != "div"]
+    pd.testing.assert_frame_equal(base.loc[first + 1:first + 2, cols], after.loc[first + 1:first + 2, cols])
+    assert not base.loc[first + 3:, cols].equals(after.loc[first + 3:, cols])  # later dates do see it
+
+
+def test_kelly_sim_never_stakes_more_than_the_bank_in_one_day():
+    n = 60  # 60 bets at the 2% cap would stake 120% of the bank
+    b = pd.DataFrame({"date": pd.to_datetime(["2020-09-01"] * n), "ev": [0.5] * n, "price": [2.0] * n,
+                      "profit": [-1.0] * n})
+    assert T.kelly_sim(b)["end"] >= 0.0
+
+
+def _ledger_game(home, away, date):
+    from backend.database import Match, SyncSessionLocal, Team
+    with SyncSessionLocal() as s:
+        h, a = Team(name=home), Team(name=away)
+        s.add_all([h, a])
+        s.flush()
+        m = Match(date=pd.Timestamp(date).to_pydatetime(), home_team_id=h.id, away_team_id=a.id, league_id=39)
+        s.add(m)
+        s.commit()
+        return m.id, h.id, a.id
+
+
+def _predictions(tmp_path, monkeypatch, fixtures):
+    from backend.model_v2 import ledger as L
+    (tmp_path / "predictions.json").write_text(json.dumps({"fixtures": fixtures}))
+    monkeypatch.setattr(L, "OUT_DIR", str(tmp_path))
+
+
+def _bet_fx(date, home, away):
+    return {"date": date, "home": home, "away": away, "model_value": None,
+            "sharp_value": {"pick": "home", "price": 2.5, "prob": 0.45, "ev": 0.125, "bet": True, "stake": 20.0}}
+
+
+def test_pending_bet_has_no_clv_and_a_cancelled_bet_stays_out_of_the_daily_stats(tmp_path, monkeypatch):
+    from sqlalchemy import select
+
+    from backend.database import Bet, DailyStats, Match, SyncSessionLocal
+    from backend.model_v2 import ledger as L
+    cancel_id, _, _ = _ledger_game("Cancel Home", "Cancel Away", "2031-02-01")
+    win_id, _, _ = _ledger_game("Win Home", "Win Away", "2031-02-01")
+    _predictions(tmp_path, monkeypatch, [_bet_fx("2031-02-01", "Cancel Home", "Cancel Away"),
+                                         _bet_fx("2031-02-01", "Win Home", "Win Away")])
+    assert L.place() == {"placed": 2}
+    with SyncSessionLocal() as s:
+        b = s.execute(select(Bet).where(Bet.match_id == cancel_id)).scalar_one()
+        assert b.clv is None  # not 0.0: unknown until the close is in, and /stats averages every non-null clv
+        b.status = "CANCELLED"  # what POST /bets/{id}/cancel does: the stake is refunded
+        m = s.get(Match, win_id)
+        m.home_score, m.away_score, m.full_time_result = 2, 0, "H"
+        s.commit()
+        won_stake = s.execute(select(Bet).where(Bet.match_id == win_id)).scalar_one().stake
+    monkeypatch.setattr(L, "load_matches", lambda: pd.DataFrame(columns=["date", "home", "away", "close_h", "close_d", "close_a"]))
+    assert L.settle() == {"settled": 1}
+    with SyncSessionLocal() as s:
+        b = s.execute(select(Bet).where(Bet.match_id == win_id)).scalar_one()
+        assert b.status == "WON" and b.clv is None  # no closing line: no CLV rather than a made-up 0.0
+        day = s.execute(select(DailyStats).where(DailyStats.date == pd.Timestamp("2031-02-01").to_pydatetime())).scalar_one()
+        assert day.total_bets == 1 and day.daily_profit == pytest.approx(won_stake * 1.5, abs=0.01)
+
+
+def test_bet_on_a_rescheduled_fixture_settles_and_is_not_placed_twice(tmp_path, monkeypatch):
+    from sqlalchemy import select
+
+    from backend.database import Bet, Match, SyncSessionLocal, Wallet
+    from backend.model_v2 import ledger as L
+    old_id, h_id, a_id = _ledger_game("Moved Home", "Moved Away", "2031-03-07")
+    _predictions(tmp_path, monkeypatch, [_bet_fx("2031-03-07", "Moved Home", "Moved Away")])
+    assert L.place() == {"placed": 1}
+    with SyncSessionLocal() as s:
+        before = s.execute(select(Wallet).where(Wallet.owner == "System")).scalar_one().balance
+        new = Match(date=pd.Timestamp("2031-04-15").to_pydatetime(), home_team_id=h_id, away_team_id=a_id, league_id=39)
+        s.add(new)
+        s.commit()
+        new_id = new.id
+    # the postponed game shows up in fixtures.csv on its new date: still one bet for the game
+    _predictions(tmp_path, monkeypatch, [_bet_fx("2031-04-15", "Moved Home", "Moved Away")])
+    assert L.place() == {"placed": 0}
+    with SyncSessionLocal() as s:
+        played = s.get(Match, new_id)
+        played.home_score, played.away_score, played.full_time_result = 1, 0, "H"
+        s.commit()
+    monkeypatch.setattr(L, "load_matches", lambda: pd.DataFrame([dict(
+        date=pd.Timestamp("2031-04-15"), home="Moved Home", away="Moved Away", close_h=2.2, close_d=3.4, close_a=3.3)]))
+    assert L.settle() == {"settled": 1}
+    with SyncSessionLocal() as s:
+        b = s.execute(select(Bet).where(Bet.match_id.in_([old_id, new_id]))).scalar_one()
+        assert b.status == "WON" and b.match_id == new_id
+        assert b.clv == pytest.approx(fair_probs(2.2, 3.4, 3.3)[0] * 2.5 - 1)
+        after = s.execute(select(Wallet).where(Wallet.owner == "System")).scalar_one().balance
+        assert after == pytest.approx(before + b.stake * 2.5)
+
+
+def _auto_bet(stake=100.0):
+    """One auto-betting engine bet, staked from the User wallet the way POST /betting/auto-run does."""
+    from sqlalchemy import select
+
+    from backend.database import AutomatedBet, SyncSessionLocal, Wallet
+    match_id, _, _ = _ledger_game(f"Auto Home {stake}", f"Auto Away {stake}", "2031-05-01")
+    with SyncSessionLocal() as s:
+        w = s.execute(select(Wallet).where(Wallet.owner == "User")).scalars().first()
+        if w is None:
+            w = Wallet(owner="User", balance=10000.0)
+            s.add(w)
+        s.add(AutomatedBet(match_id=match_id, selected_outcome="H", stake=stake, odds=2.0,
+                           bankroll_before=w.balance, placed_at=pd.Timestamp("2031-04-30").to_pydatetime()))
+        w.balance -= stake
+        s.commit()
+        return match_id, w.balance
+
+
+def _user_balance():
+    from sqlalchemy import select
+
+    from backend.database import SyncSessionLocal, Wallet
+    with SyncSessionLocal() as s:
+        return s.execute(select(Wallet).where(Wallet.owner == "User")).scalars().first().balance
+
+
+def test_auto_betting_settlement_takes_a_lost_stake_only_once():
+    from fastapi.testclient import TestClient
+
+    from backend.database import Match, SyncSessionLocal
+    from backend.main import app
+    match_id, after_placing = _auto_bet(stake=100.0)
+    with SyncSessionLocal() as s:
+        m = s.get(Match, match_id)
+        m.home_score, m.away_score, m.full_time_result = 0, 1, "A"  # the bet on H loses
+        s.commit()
+    assert TestClient(app).post("/betting/settle-bets").status_code == 200
+    assert _user_balance() == pytest.approx(after_placing)  # the stake already left at placement
+
+
+def test_passbook_opening_deposit_counts_auto_betting_stakes():
+    from fastapi.testclient import TestClient
+
+    from backend.main import app
+    _, balance = _auto_bet(stake=40.0)
+    rows = TestClient(app).get("/passbook", params={"owner": "User"}).json()
+    staked = 0.0
+    from sqlalchemy import select
+
+    from backend.database import AutomatedBet, Bet, SyncSessionLocal
+    with SyncSessionLocal() as s:
+        auto = s.execute(select(AutomatedBet)).scalars().all()
+        manual = s.execute(select(Bet).where(Bet.source == "Manual")).scalars().all()
+        staked = sum(a.stake for a in auto) + sum(b.stake for b in manual)
+        returned = sum(a.stake + a.profit for a in auto if a.result in ("WON", "VOID")) \
+            + sum(b.stake * b.odds_taken for b in manual if b.status == "WON") \
+            + sum(b.stake + b.profit for b in manual if b.status == "CASHOUT") \
+            + sum(b.stake for b in manual if b.status == "CANCELLED")
+    opening = rows[-1]  # newest first, so the opening deposit is last
+    assert opening["description"] == "Initial Deposit"
+    assert opening["credit"] == pytest.approx(balance + staked - returned, abs=0.01)
+    assert rows[0]["balance"] == pytest.approx(balance, abs=0.01)
+    assert any("Auto Bet Placed" in r["description"] for r in rows)

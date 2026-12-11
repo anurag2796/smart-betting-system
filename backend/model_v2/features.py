@@ -177,9 +177,20 @@ def build(matches: pd.DataFrame) -> tuple[pd.DataFrame, State]:
     state = State()
     rows = []
     cols = ["div", "season", "date", "home", "away", "hg", "ag", "hst", "ast", "avg_h", "avg_d", "avg_a"]
+    # Games on the same date can kick off at the same time, and the rows carry no kick-off time,
+    # so every game of a date is described before any of that date's results is applied.
+    # Otherwise the shared league ratings (base rate, home advantage) would leak one game's
+    # result into another game played that day.
+    pending = []
     for div, season, date, home, away, hg, ag, hst, ast, oh, od, oa in matches[cols].itertuples(index=False):
+        if pending and date != pending[0][1]:
+            for p in pending:
+                update(state, *p)
+            pending = []
         rows.append(describe(state, div, season, date, home, away, (oh, od, oa)))
-        update(state, div, date, home, away, hg, ag, hst, ast)
+        pending.append((div, date, home, away, hg, ag, hst, ast))
+    for p in pending:
+        update(state, *p)
     feats = pd.DataFrame(rows, index=matches.index)
     return pd.concat([matches, feats.drop(columns=["div"]).assign(div_i=feats["div"])], axis=1), state
 

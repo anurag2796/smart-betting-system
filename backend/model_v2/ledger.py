@@ -15,7 +15,7 @@ import os
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import null, select
 
 from ..database import (Base, Bet, DailyStats, FeatureImportance, Match, ModelVersion, Odds, SyncSessionLocal,
                         Team, Wallet, sync_engine)
@@ -24,6 +24,19 @@ from .train import OUT_DIR, PARAMS, ROUNDS, START_BANK
 
 SIDE = {"home": "H", "draw": "D", "away": "A"}
 BOOKMAKER = "Bet365 (football-data.co.uk)"
+RESCHEDULE_DAYS = 120  # a home/away pairing meets once a season in a league
+
+
+def _season(d: dt.datetime) -> int:
+    return d.year if d.month >= 7 else d.year - 1
+
+
+def _same_game_rows(s, m: Match):
+    """Match rows for the same league game (same home and away team, same season, close in time)."""
+    lo, hi = m.date - dt.timedelta(days=RESCHEDULE_DAYS), m.date + dt.timedelta(days=RESCHEDULE_DAYS)
+    rows = s.execute(select(Match).where(Match.home_team_id == m.home_team_id, Match.away_team_id == m.away_team_id,
+                                         Match.date >= lo, Match.date <= hi)).scalars().all()
+    return [r for r in rows if _season(r.date) == _season(m.date)]
 
 
 def _team_ids(session, names) -> dict:
@@ -74,6 +87,16 @@ def _wallet(s) -> Wallet:
     return w
 
 
+def _played_instead(s, fixture: Match) -> Match | None:
+    """The played game for a fixture that was moved to another date (postponed or rescheduled).
+
+    Results arrive under the date the game was really played, which creates a second Match row,
+    so a bet on the original fixture would otherwise stay pending for ever.
+    """
+    played = [r for r in _same_game_rows(s, fixture) if r.full_time_result is not None]
+    return min(played, key=lambda r: abs(r.date - fixture.date), default=None)
+
+
 def settle() -> dict:
     """Settle pending virtual bets whose match has a result."""
     matches = load_matches()
@@ -83,6 +106,10 @@ def settle() -> dict:
         w = _wallet(s)
         for b in s.execute(select(Bet).where(Bet.status == "PENDING", Bet.source == "System")).scalars():
             m = b.match
+            if m is not None and m.full_time_result is None:
+                m = _played_instead(s, m)
+                if m is not None:
+                    b.match_id = m.id  # the fixture was rescheduled; settle against the game as played
             if m is None or m.full_time_result is None:
                 continue
             won = m.full_time_result == b.bet_type
@@ -122,13 +149,16 @@ def place() -> dict:
                                               Match.away_team_id == teams[fx["away"]])).scalars().first()
             if m is None or m.full_time_result is not None:
                 continue
-            if s.execute(select(Bet).where(Bet.match_id == m.id, Bet.source == "System")).scalars().first():
+            # Once per game, also when the game was moved to a new date (that gives it a new Match row).
+            same = [r.id for r in _same_game_rows(s, m)]
+            if s.execute(select(Bet).where(Bet.match_id.in_(same), Bet.source == "System")).scalars().first():
                 continue
             stake = round(w.balance * pick["stake"] / START_BANK, 2)
             if stake < 1:
                 continue
             s.add(Bet(match_id=m.id, bet_type=SIDE[pick["pick"]], stake=stake,
-                      odds_taken=pick["price"], status="PENDING", source="System"))
+                      odds_taken=pick["price"], status="PENDING", source="System",
+                      clv=null()))  # unknown until the closing line is in (None would get the column's 0.0 default)
             w.balance -= stake
             placed += 1
         s.commit()
@@ -136,7 +166,9 @@ def place() -> dict:
 
 
 def _daily_stats(s) -> None:
-    bets = [b for b in s.execute(select(Bet).where(Bet.source == "System", Bet.status != "PENDING")).scalars()]
+    # Cancelled bets were refunded: no stake was at risk, so they count neither as bets nor in staked.
+    bets = [b for b in s.execute(select(Bet).where(Bet.source == "System",
+                                                   Bet.status.in_(("WON", "LOST", "CASHOUT")))).scalars()]
     s.query(DailyStats).delete()
     staked = profit = 0.0
     by_day: dict = {}

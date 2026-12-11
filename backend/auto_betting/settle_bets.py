@@ -42,6 +42,7 @@ async def settle_completed_bets():
         
         settled_count = 0
         total_profit = 0.0
+        total_payout = 0.0  # the stake left the wallet at placement, so only the return goes back in
         
         for bet in pending_bets:
             bet_id, match_id, selection, stake, odds, bankroll_before, home_score, away_score, ft_result = bet
@@ -79,6 +80,7 @@ async def settle_completed_bets():
             
             settled_count += 1
             total_profit += profit
+            total_payout += stake + profit
             
             logger.info(f"Settled bet {bet_id}: {bet_result}, profit ${profit:.2f}")
         
@@ -89,7 +91,7 @@ async def settle_completed_bets():
         wallet = wallet_result.scalars().first()
         
         if wallet:
-            wallet.balance += total_profit
+            wallet.balance += total_payout
             logger.info(f"Updated wallet: ${wallet.balance:.2f} (profit: ${total_profit:.2f})")
         
         await db.commit()

@@ -250,6 +250,7 @@ async def settle_bets_endpoint(db: AsyncSession = Depends(get_db)):
     
     settled = 0
     total_profit = 0.0
+    total_payout = 0.0  # the stake left the wallet at placement, so only the return goes back in
     
     for bet in pending_bets:
         bet_id, match_id, selection, stake, odds, bankroll_before, ft_result = bet
@@ -283,12 +284,13 @@ async def settle_bets_endpoint(db: AsyncSession = Depends(get_db)):
         
         settled += 1
         total_profit += profit
+        total_payout += stake + profit
     
     # Update wallet
     wallet_res = await db.execute(select(Wallet).where(Wallet.owner == "User"))
     wallet = wallet_res.scalars().first()
     if wallet:
-        wallet.balance += total_profit
+        wallet.balance += total_payout
     
     await db.commit()
     

@@ -158,9 +158,9 @@ def kelly_sim(b: pd.DataFrame) -> dict:
     bank, peak, max_dd, curve = START_BANK, START_BANK, 0.0, []
     for day, g in b.sort_values("date").groupby("date"):
         start = bank
-        for r in g.itertuples():
-            f = min(MAX_STAKE, KELLY_FRACTION * r.ev / (r.price - 1))
-            bank += start * f * r.profit
+        f = np.minimum(MAX_STAKE, KELLY_FRACTION * g.ev.to_numpy() / (g.price.to_numpy() - 1))
+        f = f / max(1.0, f.sum())  # a day's stakes can never add up to more than the bank
+        bank += start * float(np.sum(f * g.profit.to_numpy()))
         peak = max(peak, bank)
         max_dd = max(max_dd, 1 - bank / peak)
         curve.append((str(day.date()), round(bank, 2)))
