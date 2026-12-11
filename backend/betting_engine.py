@@ -81,11 +81,12 @@ scorer = ValueScorer(
     odds_value_weight=0.10
 )
 
-async def get_wallet(session: AsyncSession):
-    result = await session.execute(select(Wallet))
+async def get_wallet(session: AsyncSession, owner: str = "System"):
+    """The engine's bets are saved with source "System", so they use the System wallet, never the User one."""
+    result = await session.execute(select(Wallet).where(Wallet.owner == owner))
     wallet = result.scalars().first()
     if not wallet:
-        wallet = Wallet(balance=1000.0)
+        wallet = Wallet(balance=1000.0, owner=owner)
         session.add(wallet)
         await session.commit()
     return wallet
@@ -469,7 +470,8 @@ async def find_and_place_bets():
 async def settle_bets():
     from sqlalchemy.orm import joinedload, contains_eager
     async with AsyncSessionLocal() as session:
-        wallet = await get_wallet(session)
+        # Winnings go back to the wallet that paid the stake: Manual bets to User, everything else to System.
+        wallets = {"System": await get_wallet(session, "System"), "User": await get_wallet(session, "User")}
         
         # Pending bets where match has result
         # We join Match, so use contains_eager
@@ -494,7 +496,7 @@ async def settle_bets():
                 profit = winnings - bet.stake
                 bet.status = "WON"
                 bet.profit = profit
-                wallet.balance += winnings
+                wallets["User" if bet.source == "Manual" else "System"].balance += winnings
                 total_profit += profit
             else:
                 # LOSS

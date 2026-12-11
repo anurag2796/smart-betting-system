@@ -6,8 +6,21 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
 
-from backend.database import AsyncSessionLocal, Bet, Match, Odds, Team, Wallet
+from backend.database import (AsyncSessionLocal, AutomatedBet, Bet, Match, Odds, SyncSessionLocal, Team,
+                              Wallet)
 from backend.main import app
+
+
+@pytest.fixture(autouse=True)
+def _leave_database_as_found():
+    """The database is shared by the whole run: put back what other tests expect (no wallets or bets, one match)."""
+    yield
+    with SyncSessionLocal() as s:
+        for model in (AutomatedBet, Bet, Wallet, Odds):
+            s.execute(delete(model))
+        s.execute(delete(Match).where(Match.id > 1))
+        s.execute(delete(Team).where(Team.id > 2))
+        s.commit()
 
 
 async def _wallets(user=1000.0, system=1000.0):
@@ -79,3 +92,44 @@ async def test_manual_bets_cannot_overdraw_wallet_concurrently():
             for _ in range(2)])
     assert sorted(r.status_code for r in rs) == [200, 400], [r.text for r in rs]
     assert await _balance("User") == 400.0
+
+
+async def test_engine_settles_into_the_wallet_that_owns_the_bet():
+    from backend import betting_engine
+    await _wallets(user=1000.0, system=1000.0)
+    mid = await _match(hours_from_now=-48, result="H")
+    async with AsyncSessionLocal() as s:
+        s.add_all([Bet(match_id=mid, bet_type="H", stake=100, odds_taken=2.0, status="PENDING", source="System"),
+                   Bet(match_id=mid, bet_type="H", stake=50, odds_taken=3.0, status="PENDING", source="Manual")])
+        await s.commit()
+    await betting_engine.settle_bets()
+    assert await _balance("System") == 1200.0  # 100 * 2.0 returned
+    assert await _balance("User") == 1150.0    # 50 * 3.0 returned
+
+
+async def test_engine_stakes_from_the_system_wallet():
+    from backend import betting_engine
+    await _wallets(user=1000.0, system=250.0)
+    async with AsyncSessionLocal() as s:
+        w = await betting_engine.get_wallet(s)
+    assert w.owner == "System" and w.balance == 250.0
+
+
+async def test_execution_service_sizes_stakes_from_the_system_wallet(monkeypatch):
+    import json
+    import sys
+    import types
+    fake = types.ModuleType("redis")
+    fake_async = types.ModuleType("redis.asyncio")
+    fake_async.from_url = lambda *a, **k: types.SimpleNamespace(pubsub=lambda: None)
+    fake.asyncio = fake_async
+    monkeypatch.setitem(sys.modules, "redis", fake)
+    monkeypatch.setitem(sys.modules, "redis.asyncio", fake_async)
+    sys.modules.pop("backend.services.execution", None)
+    from backend.services import execution
+    await _wallets(user=100000.0, system=500.0)
+    seen = []
+    svc = execution.ExecutionService()
+    monkeypatch.setattr(svc, "calculate_kelly", lambda bankroll, prob, odds, fraction=0.25: seen.append(bankroll) or 0.0)
+    await svc.process_signal(json.dumps({"odds": 2.0, "model_prob": 0.6, "selection": "H"}))
+    assert seen == [500.0]
