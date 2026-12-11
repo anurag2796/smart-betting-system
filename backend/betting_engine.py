@@ -2,11 +2,12 @@ from datetime import datetime
 from pathlib import Path
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from .database import AsyncSessionLocal, Bet, Match, Odds, Wallet, Team
+from .database import AsyncSessionLocal, SyncSessionLocal, Bet, Match, Odds, Wallet, Team
 from .ml_model import predict_proba_async as predict_proba, predict_row
 from .fpl_engine import get_team_status
 from .services.kelly_solver import SimultaneousKellySolver, optimize_stakes
 from .betting.value_scorer import ValueScorer
+import copy
 import numpy as np
 import asyncio
 import logging
@@ -16,6 +17,29 @@ import yaml
 logger = logging.getLogger(__name__)
 
 # ========== CONFIGURATION LOADING ==========
+# Used when the YAML file is missing or unreadable. Mirrors config/betting_config.yaml.
+default_config = {
+    "kelly_solver": {
+        "use_batch_optimization": True,
+        "kelly_fraction": 0.25,
+        "max_total_fraction": 0.25,
+        "max_single_bet": 0.10,
+        "n_scenarios": 10000,
+    },
+    "risk_management": {
+        "min_edge_threshold": 0.05,
+        "min_probability": 0.20,
+        "max_probability": 0.80,
+        "min_confidence": 0.60,
+        "max_simultaneous_bets": 10,
+        "min_bankroll_threshold": 0.5,
+        "starting_bankroll": 1000.0,
+    },
+    "bet_sizing": {"min_stake": 5.0, "min_dust_threshold": 2.0},
+    "fpl_adjustments": {"injury_penalty_multiplier": 0.5, "injury_bonus_multiplier": 1.2},
+}
+
+
 def load_config():
     """Load betting configuration from YAML file."""
     base_config_path = Path(__file__).parent / "config" / "betting_config.yaml"
@@ -31,7 +55,7 @@ def load_config():
                 logger.info(f"✅ Loaded base configuration from {base_config_path}")
         else:
             logger.warning(f"⚠️ Base config file not found at {base_config_path}, using defaults")
-            return default_config
+            return copy.deepcopy(default_config)
             
         # Load local override
         if local_config_path.exists():
@@ -44,7 +68,7 @@ def load_config():
         return config
     except Exception as e:
         logger.error(f"❌ Error loading config: {e}, using defaults")
-        return default_config
+        return copy.deepcopy(default_config)
 
 # Load configuration
 CONFIG = load_config()
@@ -517,12 +541,22 @@ def run_backtest():
     3. Simulate betting on data AFTER cutoff.
     4. Return stats.
     """
-    from .ml_model import train_model_time_series, predict_row
-    
-    session = SessionLocal()
-    
-    # 1. Reset Wallet & Bets for cleaner backtest (or just use a temporary wallet in memory?)
-    # The plan said "Reset". Let's clear bets table and reset wallet.
+    from .ml_model import predict_row
+    try:
+        from .ml_model import train_model_time_series
+    except ImportError:
+        return {"error": "Time-series training is not available"}
+
+    cutoff_date = datetime(2024, 8, 1)
+
+    # 1. Train first, so a failed run leaves the ledger untouched
+    model, train_size = train_model_time_series(cutoff_date)
+    if not model:
+        return {"error": "Training failed or no data"}
+
+    session = SyncSessionLocal()
+
+    # 2. Reset Wallet & Bets for a clean backtest.
     # WARNING: This deletes user history. For a demo app, this is fine/expected.
     session.query(Bet).delete()
     wallet = session.query(Wallet).first()
@@ -532,15 +566,7 @@ def run_backtest():
     else:
         wallet.balance = 1000.0
     session.commit()
-    
-    cutoff_date = datetime(2024, 8, 1)
-    
-    # 2. Train
-    model, train_size = train_model_time_series(cutoff_date)
-    if not model:
-        session.close()
-        return {"error": "Training failed or no data"}
-        
+
     # 3. Simulate
     # Get test matches (date >= cutoff) ordered by date
     test_matches = session.query(Match).join(Odds).filter(Match.date >= cutoff_date).order_by(Match.date).all()
