@@ -55,6 +55,12 @@ async def _match(hours_from_now=24, result=None):
         return m.id
 
 
+async def _odds(match_id, home=2.0, draw=3.2, away=3.8):
+    async with AsyncSessionLocal() as s:
+        s.add(Odds(match_id=match_id, bookmaker="test", home_win=home, draw=draw, away_win=away))
+        await s.commit()
+
+
 def _client():
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
@@ -86,6 +92,7 @@ async def test_manual_bet_rejects_unknown_match_and_bad_selection():
 async def test_manual_bets_cannot_overdraw_wallet_concurrently():
     await _wallets(user=1000.0)
     mid = await _match()
+    await _odds(mid)
     async with _client() as c:
         rs = await asyncio.gather(*[
             c.post("/bets/manual", json={"match_id": mid, "selection": "H", "stake": 600.0, "odds": 2.0})

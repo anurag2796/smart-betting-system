@@ -481,14 +481,26 @@ async def get_upcoming_matches(db: AsyncSession = Depends(get_db)):
         })
     return data
 
-from typing import Literal
+from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 class ManualBetRequest(BaseModel):
     match_id: int
     selection: Literal["H", "D", "A"]
     stake: float = Field(gt=0, allow_inf_nan=False)
-    odds: float = Field(gt=1, allow_inf_nan=False)
+    # Accepted so older clients keep working, but never used: the server prices the bet from its own odds.
+    odds: Optional[float] = Field(default=None, gt=1, allow_inf_nan=False)
+
+
+async def current_odds(db: AsyncSession, match_id: int, selection: str) -> Optional[float]:
+    """The server's latest odds for one outcome of a match, or None when there are none to bet on."""
+    row = (await db.execute(
+        select(Odds).where(Odds.match_id == match_id).order_by(Odds.updated_at.desc(), Odds.id.desc())
+    )).scalars().first()
+    if row is None:
+        return None
+    value = {"H": row.home_win, "D": row.draw, "A": row.away_win}[selection]
+    return value if value is not None and value > 1 else None
 
 @app.post("/bets/manual")
 async def place_manual_bet(bet_req: ManualBetRequest, db: AsyncSession = Depends(get_db)):
@@ -501,6 +513,11 @@ async def place_manual_bet(bet_req: ManualBetRequest, db: AsyncSession = Depends
         raise HTTPException(status_code=404, detail="Match not found")
     if match.full_time_result is not None:
         raise HTTPException(status_code=400, detail="Match already has a result")
+
+    # The price comes from our own odds table; whatever number the client sent is ignored.
+    odds_taken = await current_odds(db, bet_req.match_id, bet_req.selection)
+    if odds_taken is None:
+        raise HTTPException(status_code=400, detail="No odds available for this selection")
 
     # 1. Wallet
     res_wallet = await db.execute(select(Wallet).where(Wallet.owner == "User"))
@@ -526,7 +543,7 @@ async def place_manual_bet(bet_req: ManualBetRequest, db: AsyncSession = Depends
         match_id=bet_req.match_id,
         bet_type=bet_req.selection,
         stake=bet_req.stake,
-        odds_taken=bet_req.odds,
+        odds_taken=odds_taken,
         status="PENDING",
         source="Manual",
         placed_at=datetime.utcnow(),
@@ -536,7 +553,7 @@ async def place_manual_bet(bet_req: ManualBetRequest, db: AsyncSession = Depends
     await db.refresh(new_bet)
     new_balance = await db.scalar(select(Wallet.balance).where(Wallet.id == wallet.id))
     
-    return {"status": "success", "bet_id": new_bet.id, "new_balance": new_balance}
+    return {"status": "success", "bet_id": new_bet.id, "odds": odds_taken, "new_balance": new_balance}
 
 @app.post("/bets/{bet_id}/cashout")
 async def cashout_bet(bet_id: int, db: AsyncSession = Depends(get_db)):

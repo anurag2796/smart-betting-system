@@ -451,7 +451,6 @@ const Matches = ({ title = "Upcoming Matches", dateRange = "upcoming" }) => {
       await axios.post('/bets/manual', {
         match_id: selectedMatch.id,
         selection: selectedOdds.type,
-        odds: selectedOdds.value,
         stake: stake
       });
       setOpened(false);

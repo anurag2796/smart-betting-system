@@ -27,6 +27,8 @@ async def test_manual_betting_flow():
         res_match = await session.execute(select(Match).limit(1))
         match = res_match.scalars().first()
         
+        if match:
+            session.add(Odds(match_id=match.id, bookmaker="test", home_win=2.5, draw=3.2, away_win=2.8))
         await session.commit()
         match_id = match.id if match else 99999
         

@@ -76,3 +76,27 @@ async def test_process_signal_for_an_unknown_match_moves_no_money(monkeypatch):
     async with AsyncSessionLocal() as s:
         assert (await s.execute(select(Bet))).scalars().all() == []
     assert await _balance("System") == 1000.0
+
+
+async def test_manual_bet_is_priced_from_server_odds_not_the_client_number():
+    from test_backend_audit import _odds
+    from sqlalchemy import select
+    await _wallets(user=1000.0)
+    mid = await _match()
+    await _odds(mid, home=2.0, draw=3.0, away=4.0)
+    async with _client() as c:
+        r = await c.post("/bets/manual", json={"match_id": mid, "selection": "A", "stake": 10, "odds": 99.0})
+    assert r.status_code == 200, r.text
+    assert r.json()["odds"] == 4.0
+    async with AsyncSessionLocal() as s:
+        bet = (await s.execute(select(Bet))).scalars().one()
+    assert bet.odds_taken == 4.0
+
+
+async def test_manual_bet_without_server_odds_is_refused_and_costs_nothing():
+    await _wallets(user=1000.0)
+    mid = await _match()
+    async with _client() as c:
+        r = await c.post("/bets/manual", json={"match_id": mid, "selection": "H", "stake": 10, "odds": 5.0})
+    assert r.status_code == 400, r.text
+    assert await _balance("User") == 1000.0
