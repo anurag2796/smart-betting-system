@@ -196,3 +196,81 @@ def test_retrain_script_writes_next_to_the_repo_whatever_the_working_directory(t
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip().splitlines()[-1] == os.path.join(repo, "models")
     assert not (tmp_path / "logs").exists()
+
+
+# ---- settlement pays once -------------------------------------------------------------------------------------
+
+async def _winning_system_bet(stake=100.0, odds=2.0):
+    mid = await _match(hours_from_now=-48, result="H")
+    async with AsyncSessionLocal() as s:
+        s.add(Bet(match_id=mid, bet_type="H", stake=stake, odds_taken=odds, status="PENDING", source="System"))
+        await s.commit()
+    return mid
+
+
+async def test_concurrent_engine_settles_pay_a_bet_only_once():
+    import asyncio
+    from backend import betting_engine
+    await _wallets(system=1000.0)
+    await _winning_system_bet()
+    results = await asyncio.gather(*[betting_engine.settle_bets() for _ in range(4)])
+    assert sum(r["settled"] for r in results) == 1  # one settler wins the bet, the others find it taken
+    assert await _balance("System") == 1200.0
+    async with AsyncSessionLocal() as s:
+        from sqlalchemy import select
+        bet = (await s.execute(select(Bet))).scalars().one()
+    assert bet.status == "WON" and bet.profit == 100.0
+
+
+async def test_engine_settle_twice_in_a_row_pays_once():
+    from backend import betting_engine
+    await _wallets(system=1000.0)
+    await _winning_system_bet()
+    await betting_engine.settle_bets()
+    await betting_engine.settle_bets()
+    assert await _balance("System") == 1200.0
+
+
+async def test_concurrent_v2_settles_pay_a_bet_only_once(monkeypatch):
+    import asyncio
+    import pandas as pd
+    from backend.model_v2 import ledger
+    monkeypatch.setattr(ledger, "load_matches", lambda: pd.DataFrame(
+        columns=["date", "home", "away", "close_h", "close_d", "close_a"]))
+    await _wallets(system=1000.0)
+    await _winning_system_bet()
+    results = await asyncio.gather(*[asyncio.to_thread(ledger.settle) for _ in range(4)])
+    assert sum(r["settled"] for r in results) == 1
+    assert await _balance("System") == 1200.0
+
+
+async def _auto_bet(stake=50.0, odds=3.0):
+    from backend.database import AutomatedBet
+    mid = await _match(hours_from_now=-48, result="H")
+    async with AsyncSessionLocal() as s:
+        s.add(AutomatedBet(match_id=mid, selected_outcome="H", stake=stake, odds=odds, bankroll_before=1000.0))
+        await s.commit()
+
+
+async def test_concurrent_auto_settles_pay_a_bet_only_once():
+    import asyncio
+    await _wallets(user=1000.0)
+    await _auto_bet()
+    async with _client() as c:
+        await asyncio.gather(*[c.post("/betting/settle-bets") for _ in range(4)])
+    assert await _balance("User") == 1150.0  # 50 * 3.0 returned once
+
+
+async def test_auto_settle_without_a_wallet_changes_nothing():
+    from sqlalchemy import delete, select
+    from backend.database import AutomatedBet, Wallet
+    await _wallets(user=1000.0)
+    await _auto_bet()
+    async with AsyncSessionLocal() as s:
+        await s.execute(delete(Wallet).where(Wallet.owner == "User"))
+        await s.commit()
+    async with _client() as c:
+        r = await c.post("/betting/settle-bets")
+    assert r.status_code == 404, r.text
+    async with AsyncSessionLocal() as s:
+        assert (await s.execute(select(AutomatedBet))).scalars().one().result is None

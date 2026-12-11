@@ -492,11 +492,15 @@ async def find_and_place_bets():
         print(f"✅ Placed {bets_placed} new bets. Rejected {bets_rejected} (insufficient edge).")
 
 async def settle_bets():
-    from sqlalchemy.orm import joinedload, contains_eager
+    """Settle pending bets whose match has a result. Safe to run twice at once: each bet is claimed with a
+    conditional update (PENDING -> WON/LOST), and only the caller that wins the claim pays it out."""
+    from sqlalchemy.orm import contains_eager
+    from .wallet_ops import claim_pending_bet, credit_wallet, owner_for
     async with AsyncSessionLocal() as session:
         # Winnings go back to the wallet that paid the stake: Manual bets to User, everything else to System.
-        wallets = {"System": await get_wallet(session, "System"), "User": await get_wallet(session, "User")}
-        
+        await get_wallet(session, "System")
+        await get_wallet(session, "User")
+
         # Pending bets where match has result
         # We join Match, so use contains_eager
         stmt = select(Bet).join(Match).options(
@@ -507,31 +511,25 @@ async def settle_bets():
         )
         result = await session.execute(stmt)
         pending_bets = result.scalars().unique().all()
-        
+
         settled = 0
         total_profit = 0
-        
+
         for bet in pending_bets:
-            result_val = bet.match.full_time_result 
-            
-            if result_val == bet.bet_type:
-                # WIN
-                winnings = bet.stake * bet.odds_taken
-                profit = winnings - bet.stake
-                bet.status = "WON"
-                bet.profit = profit
-                wallets["User" if bet.source == "Manual" else "System"].balance += winnings
-                total_profit += profit
-            else:
-                # LOSS
-                bet.status = "LOST"
-                bet.profit = -bet.stake
-                total_profit -= bet.stake
-                
+            won = bet.match.full_time_result == bet.bet_type
+            profit = bet.stake * bet.odds_taken - bet.stake if won else -bet.stake
+            if not await claim_pending_bet(session, bet.id, "WON" if won else "LOST", profit):
+                continue  # another settler already took this bet
+            if won and not await credit_wallet(session, owner_for(bet), bet.stake * bet.odds_taken):
+                await session.rollback()  # no wallet to pay into: leave the bet pending
+                logger.error(f"Bet {bet.id} not settled: wallet {owner_for(bet)} is missing")
+                return {"settled": 0, "total_profit": 0}
+            total_profit += profit
             settled += 1
-            
+
         await session.commit()
         print(f"Settled {settled} bets. Total Profit/Loss: {total_profit:.2f}")
+        return {"settled": settled, "total_profit": total_profit}
 
 def run_backtest():
     """

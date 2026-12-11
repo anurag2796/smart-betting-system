@@ -237,71 +237,14 @@ async def get_daily_report(date: str = None, db: AsyncSession = Depends(get_db))
 
 @router.post("/settle-bets")
 async def settle_bets_endpoint(db: AsyncSession = Depends(get_db)):
-    """Settle all completed bets and update wallet."""
-    # Find pending bets with completed matches
-    query = text("""
-        SELECT ab.id, ab.match_id, ab.selected_outcome, ab.stake, ab.odds, ab.bankroll_before,
-               m.full_time_result
-        FROM automated_bets ab
-        JOIN matches m ON ab.match_id = m.id
-        WHERE ab.result IS NULL 
-          AND m.full_time_result IS NOT NULL
-    """)
-    
-    result = await db.execute(query)
-    pending_bets = result.fetchall()
-    
-    if not pending_bets:
+    """Settle all completed bets and update wallet.
+
+    Each bet is claimed with a conditional update (result IS NULL), so two settles at once cannot both pay it.
+    """
+    from backend.auto_betting.settle_bets import settle_completed_bets
+    outcome = await settle_completed_bets(db)
+    if outcome.get("error"):
+        raise HTTPException(status_code=404, detail=outcome["error"])
+    if outcome["settled"] == 0:
         return {"settled": 0, "message": "No bets to settle"}
-    
-    settled = 0
-    total_profit = 0.0
-    total_payout = 0.0  # the stake left the wallet at placement, so only the return goes back in
-    
-    for bet in pending_bets:
-        bet_id, match_id, selection, stake, odds, bankroll_before, ft_result = bet
-        
-        # Determine result
-        if selection == ft_result:
-            bet_result = "WON"
-            profit = (stake * odds) - stake
-        elif ft_result == "VOID":
-            bet_result = "VOID"
-            profit = 0
-        else:
-            bet_result = "LOST"
-            profit = -stake
-        
-        # Update bet
-        update_sql = text("""
-            UPDATE automated_bets 
-            SET result = :result, profit = :profit, settled_at = :settled_at,
-                bankroll_after = :bankroll_after
-            WHERE id = :bet_id
-        """)
-        
-        await db.execute(update_sql, {
-            'result': bet_result,
-            'profit': profit,
-            'settled_at': datetime.now(),
-            'bankroll_after': float(bankroll_before) + profit,
-            'bet_id': bet_id
-        })
-        
-        settled += 1
-        total_profit += profit
-        total_payout += stake + profit
-    
-    # Update wallet
-    wallet_res = await db.execute(select(Wallet).where(Wallet.owner == "User"))
-    wallet = wallet_res.scalars().first()
-    if wallet:
-        wallet.balance += total_payout
-    
-    await db.commit()
-    
-    return {
-        "settled": settled,
-        "total_profit": round(total_profit, 2),
-        "new_balance": round(float(wallet.balance), 2) if wallet else 0
-    }
+    return outcome

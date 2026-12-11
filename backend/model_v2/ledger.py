@@ -15,7 +15,7 @@ import os
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import null, select
+from sqlalchemy import null, select, update
 
 from ..database import (Base, Bet, DailyStats, FeatureImportance, Match, ModelVersion, Odds, SyncSessionLocal,
                         Team, Wallet, sync_engine)
@@ -98,32 +98,46 @@ def _played_instead(s, fixture: Match) -> Match | None:
 
 
 def settle() -> dict:
-    """Settle pending virtual bets whose match has a result."""
+    """Settle pending virtual bets whose match has a result.
+
+    Each bet is claimed with a conditional update (PENDING -> WON/LOST), so two settlers running at once
+    cannot both pay it: only the one that wins the claim adds the return to the wallet.
+    """
     matches = load_matches()
     close = {(r.date.to_pydatetime(), r.home, r.away): (r.close_h, r.close_d, r.close_a) for r in matches.itertuples()}
     n = 0
     with SyncSessionLocal() as s:
         w = _wallet(s)
-        for b in s.execute(select(Bet).where(Bet.status == "PENDING", Bet.source == "System")).scalars():
+        wallet_id = w.id
+        s.commit()
+        payout = 0.0
+        pending = s.execute(select(Bet).where(Bet.status == "PENDING", Bet.source == "System")).scalars().all()
+        for b in pending:
             m = b.match
+            new_match_id = b.match_id
             if m is not None and m.full_time_result is None:
                 m = _played_instead(s, m)
                 if m is not None:
-                    b.match_id = m.id  # the fixture was rescheduled; settle against the game as played
+                    new_match_id = m.id  # the fixture was rescheduled; settle against the game as played
             if m is None or m.full_time_result is None:
                 continue
             won = m.full_time_result == b.bet_type
-            b.status = "WON" if won else "LOST"
-            b.profit = b.stake * (b.odds_taken - 1) if won else -b.stake
-            if won:
-                w.balance += b.stake * b.odds_taken  # stake was taken when the bet was placed
+            values = {"status": "WON" if won else "LOST", "match_id": new_match_id,
+                      "profit": b.stake * (b.odds_taken - 1) if won else -b.stake,
+                      "settled_at": dt.datetime.utcnow()}
             c = close.get((m.date, m.home_team.name, m.away_team.name))
             if c and all(x == x for x in c):
                 q = fair_probs(*c)["HDA".index(b.bet_type)]
-                b.closing_odds = float(c["HDA".index(b.bet_type)])
-                b.clv = float(q * b.odds_taken - 1)
-            b.settled_at = dt.datetime.utcnow()
+                values["closing_odds"] = float(c["HDA".index(b.bet_type)])
+                values["clv"] = float(q * b.odds_taken - 1)
+            claimed = s.execute(update(Bet).where(Bet.id == b.id, Bet.status == "PENDING").values(**values))
+            if claimed.rowcount != 1:
+                continue  # another settler already took this bet
+            if won:
+                payout += b.stake * b.odds_taken  # stake was taken when the bet was placed
             n += 1
+        if payout:
+            s.execute(update(Wallet).where(Wallet.id == wallet_id).values(balance=Wallet.balance + payout))
         s.commit()
         _daily_stats(s)
     return {"settled": n}
