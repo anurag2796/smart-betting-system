@@ -7,7 +7,7 @@ export default function BacktestPage() {
     const [error, setError] = useState(null);
 
     useEffect(() => {
-        fetch('http://localhost:8000/api/backtest-results')
+        fetch('/api/backtest-results')
             .then(res => {
                 if (!res.ok) throw new Error('Results not found');
                 return res.json();
