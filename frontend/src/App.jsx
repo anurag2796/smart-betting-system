@@ -515,7 +515,7 @@ const Matches = ({ title = "Upcoming Matches", dateRange = "upcoming" }) => {
         <Group>
           <Select
             value={selectedLeague}
-            onChange={setSelectedLeague}
+            onChange={(v) => setSelectedLeague(v || 'all')}
             data={[
               { value: 'all', label: '🌍 All Leagues' },
               { value: '39', label: '🏴󠁧󠁢󠁥󠁮󠁧󠁿 Premier League' },
