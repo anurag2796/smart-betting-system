@@ -155,3 +155,16 @@ async def test_simultaneous_signals_cannot_overspend_the_wallet(monkeypatch):
         bets = (await s.execute(select(Bet))).scalars().all()
     assert len(bets) == 1
     assert await _balance("System") == 40.0
+
+
+def test_cashout_value_is_deterministic_and_follows_the_documented_formula():
+    import datetime as dt
+    import math
+    from backend.cashout import calculate_cashout_value as cash
+    kick = dt.datetime(2026, 1, 1, 15, 0)
+    mid = kick + dt.timedelta(minutes=45)
+    assert len({cash(100, 3.0, "H", kick, now=mid) for _ in range(50)}) == 1
+    assert cash(100, 3.0, "H", kick, now=kick - dt.timedelta(hours=1)) == pytest.approx(95.0)
+    assert cash(100, 3.0, "H", kick, now=mid) == pytest.approx(100 * (1 - 0.25) * 0.95)
+    assert cash(100, 4.0, "D", kick, now=mid) == pytest.approx((100 + 300 * math.sqrt(0.5)) * 0.95)
+    assert cash(100, 3.0, "H", kick, now=kick + dt.timedelta(minutes=101)) == 0.0
