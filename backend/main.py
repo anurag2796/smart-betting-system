@@ -692,24 +692,25 @@ async def get_passbook(owner: str = "User", db: AsyncSession = Depends(get_db)):
         "balance": round(running_balance, 2)
     })
     
-    # Build Ledger
+    # Build Ledger (amounts are money: show whole cents)
     for e in events:
+        amount = round(e["amount"], 2)
         if e["type"] == "DEBIT":
-            running_balance -= e["amount"]
+            running_balance = round(running_balance - amount, 2)
             ledger.append({
                 "date": e["time"].isoformat(),
                 "description": e["description"],
-                "debit": e["amount"],
+                "debit": amount,
                 "credit": 0,
                 "balance": running_balance
             })
         else:
-            running_balance += e["amount"]
+            running_balance = round(running_balance + amount, 2)
             ledger.append({
                 "date": e["time"].isoformat(),
                 "description": e["description"],
                 "debit": 0,
-                "credit": e["amount"],
+                "credit": amount,
                 "balance": running_balance
             })
             

@@ -146,3 +146,20 @@ async def test_v2_wallet_does_not_count_cancelled_bets_as_settled():
     async with _client() as c:
         body = (await c.get("/api/v2/wallet")).json()
     assert (body["pending"], body["settled"], body["profit"]) == (1, 1, 10.0)
+
+
+async def test_passbook_rows_are_rounded_to_cents():
+    await _wallets(user=1000.0)
+    mid = await _match(hours_from_now=-48, result="H")
+    t0 = dt.datetime(2026, 1, 1)
+    async with AsyncSessionLocal() as s:
+        for i, (stake, odds, status) in enumerate([(33.33, 1.91, "WON"), (0.1, 2.0, "LOST"), (0.2, 2.0, "LOST")]):
+            s.add(Bet(match_id=mid, bet_type="H", stake=stake, odds_taken=odds, status=status, source="Manual",
+                      profit=stake * (odds - 1) if status == "WON" else -stake,
+                      placed_at=t0 + dt.timedelta(hours=i), settled_at=t0 + dt.timedelta(hours=i, minutes=5)))
+        await s.commit()
+    async with _client() as c:
+        rows = (await c.get("/passbook")).json()
+    for r in rows:
+        for k in ("debit", "credit", "balance"):
+            assert r[k] == round(r[k], 2), (k, r)
