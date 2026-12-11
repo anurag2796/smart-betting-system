@@ -27,6 +27,25 @@ export const useWebSocket = (url = 'http://localhost:8000', options = {}) => {
 
         const socket = socketRef.current;
 
+        // Latency monitoring via ping/pong
+        const startLatencyMonitoring = () => {
+            if (pingIntervalRef.current) return;
+
+            pingIntervalRef.current = setInterval(() => {
+                if (socketRef.current?.connected) {
+                    lastPingTimeRef.current = Date.now();
+                    socketRef.current.emit('ping');
+                }
+            }, 2000); // Ping every 2 seconds
+        };
+
+        const stopLatencyMonitoring = () => {
+            if (pingIntervalRef.current) {
+                clearInterval(pingIntervalRef.current);
+                pingIntervalRef.current = null;
+            }
+        };
+
         // Connection event handlers
         socket.on('connect', () => {
             console.log('WebSocket connected');
@@ -57,26 +76,9 @@ export const useWebSocket = (url = 'http://localhost:8000', options = {}) => {
             stopLatencyMonitoring();
             socket.disconnect();
         };
+        // options is read once when the connection is made; a new object each render must not reconnect
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [url]);
-
-    // Latency monitoring via ping/pong
-    const startLatencyMonitoring = () => {
-        if (pingIntervalRef.current) return;
-
-        pingIntervalRef.current = setInterval(() => {
-            if (socketRef.current?.connected) {
-                lastPingTimeRef.current = Date.now();
-                socketRef.current.emit('ping');
-            }
-        }, 2000); // Ping every 2 seconds
-    };
-
-    const stopLatencyMonitoring = () => {
-        if (pingIntervalRef.current) {
-            clearInterval(pingIntervalRef.current);
-            pingIntervalRef.current = null;
-        }
-    };
 
     // Subscribe to a specific event
     const subscribe = useCallback((event, callback) => {

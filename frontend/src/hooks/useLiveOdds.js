@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
 import { useWebSocket } from './useWebSocket';
 
 /**
@@ -14,39 +14,7 @@ export const useLiveOdds = () => {
     const throttleTimerRef = useRef(null);
     const pendingUpdateRef = useRef(null);
 
-    useEffect(() => {
-        if (!isConnected) return;
-
-        // Subscribe to odds updates
-        const unsubscribe = subscribe('odds_update', (newData) => {
-            // Throttle updates to max 5 per second (200ms interval)
-            if (throttleTimerRef.current) {
-                pendingUpdateRef.current = newData;
-                return;
-            }
-
-            processOddsUpdate(newData);
-
-            throttleTimerRef.current = setTimeout(() => {
-                throttleTimerRef.current = null;
-
-                // Process pending update if exists
-                if (pendingUpdateRef.current) {
-                    processOddsUpdate(pendingUpdateRef.current);
-                    pendingUpdateRef.current = null;
-                }
-            }, 200); // 200ms = 5 updates per second max
-        });
-
-        return () => {
-            unsubscribe?.();
-            if (throttleTimerRef.current) {
-                clearTimeout(throttleTimerRef.current);
-            }
-        };
-    }, [isConnected, subscribe]);
-
-    const processOddsUpdate = (newData) => {
+    const processOddsUpdate = useCallback((newData) => {
         const newFlashStates = {};
 
         // Compare with previous odds to detect changes
@@ -95,7 +63,39 @@ export const useLiveOdds = () => {
         setTimeout(() => {
             setFlashStates({});
         }, 500);
-    };
+    }, []);
+
+    useEffect(() => {
+        if (!isConnected) return;
+
+        // Subscribe to odds updates
+        const unsubscribe = subscribe('odds_update', (newData) => {
+            // Throttle updates to max 5 per second (200ms interval)
+            if (throttleTimerRef.current) {
+                pendingUpdateRef.current = newData;
+                return;
+            }
+
+            processOddsUpdate(newData);
+
+            throttleTimerRef.current = setTimeout(() => {
+                throttleTimerRef.current = null;
+
+                // Process pending update if exists
+                if (pendingUpdateRef.current) {
+                    processOddsUpdate(pendingUpdateRef.current);
+                    pendingUpdateRef.current = null;
+                }
+            }, 200); // 200ms = 5 updates per second max
+        });
+
+        return () => {
+            unsubscribe?.();
+            if (throttleTimerRef.current) {
+                clearTimeout(throttleTimerRef.current);
+            }
+        };
+    }, [isConnected, subscribe, processOddsUpdate]);
 
     return {
         oddsData,

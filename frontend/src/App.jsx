@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { MantineProvider, Container, Title, Tabs, Paper, Text, Grid, Card, Badge, Table, Button, ThemeIcon, Group, Modal, NumberInput, Radio, Stack, ActionIcon, Alert, Select } from '@mantine/core';
 import { IconChartLine, IconHistory, IconBrain, IconRefresh, IconBallFootball, IconX, IconInfoCircle, IconFlask } from '@tabler/icons-react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, Legend } from 'recharts';
@@ -125,15 +125,15 @@ const BetHistory = ({ title, source }) => {
   const [bets, setBets] = useState([]);
   const [selectedBet, setSelectedBet] = useState(null);
 
-  const fetchBets = () => {
+  const fetchBets = useCallback(() => {
     let url = '/bets?limit=50';
     if (source) url += `&source=${source}`;
     axios.get(url).then(res => setBets(res.data));
-  };
+  }, [source]);
 
   useEffect(() => {
     fetchBets();
-  }, [source]);
+  }, [fetchBets]);
 
   const handleAction = async (betId, action) => {
     try {
@@ -320,13 +320,11 @@ const Analytics = () => {
   const [features, setFeatures] = useState([]);
   const [model, setModel] = useState(null);
   const [roiData, setRoiData] = useState([]);
-  const [oddsData, setOddsData] = useState([]);
 
   useEffect(() => {
     axios.get('/analytics/features').then(res => setFeatures(res.data));
     axios.get('/models/latest').then(res => setModel(res.data));
     axios.get('/analytics/roi-rolling?window=20').then(res => setRoiData(res.data));
-    axios.get('/analytics/performance-by-odds').then(res => setOddsData(res.data));
   }, []);
 
   return (
@@ -397,7 +395,6 @@ const Analytics = () => {
 
 const Matches = ({ title = "Upcoming Matches", dateRange = "upcoming" }) => {
   const [matches, setMatches] = useState([]);
-  const [filteredMatches, setFilteredMatches] = useState([]);
   const [selectedLeague, setSelectedLeague] = useState('all');
   const [opened, setOpened] = useState(false);
   const [selectedMatch, setSelectedMatch] = useState(null);
@@ -414,26 +411,20 @@ const Matches = ({ title = "Upcoming Matches", dateRange = "upcoming" }) => {
     2: { name: 'Champions League', flag: '🌍', color: 'cyan' },
   };
 
-  const fetchMatches = () => {
+  const fetchMatches = useCallback(() => {
     const endpoint = dateRange === 'today' ? '/matches/today' : '/matches/upcoming';
-    axios.get(endpoint).then(res => {
-      setMatches(res.data);
-      setFilteredMatches(res.data);
-    });
-  };
+    axios.get(endpoint).then(res => setMatches(res.data));
+  }, [dateRange]);
 
   useEffect(() => {
     fetchMatches();
     axios.get('/wallet').then(res => setWallet(res.data.balance));
-  }, [dateRange]);
+  }, [fetchMatches]);
 
-  useEffect(() => {
-    if (selectedLeague === 'all') {
-      setFilteredMatches(matches);
-    } else {
-      setFilteredMatches(matches.filter(m => m.league_id === parseInt(selectedLeague)));
-    }
-  }, [selectedLeague, matches]);
+  const filteredMatches = useMemo(
+    () => (selectedLeague === 'all' ? matches : matches.filter(m => m.league_id === parseInt(selectedLeague))),
+    [selectedLeague, matches]
+  );
 
   const openBetModal = (match, type, value) => {
     setSelectedMatch(match);

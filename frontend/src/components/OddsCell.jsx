@@ -6,19 +6,21 @@ import './OddsCell.css';
  * Green flash = odds increased (drift), Red flash = odds decreased (shorten)
  */
 const OddsCell = ({ value, flashState, showArrow = true }) => {
-    const [animationClass, setAnimationClass] = useState('');
+    // A new flashState restarts the flash; it switches itself off 500ms later.
+    const [seenFlash, setSeenFlash] = useState(flashState);
+    const [flashing, setFlashing] = useState(Boolean(flashState));
+    if (flashState !== seenFlash) {
+        setSeenFlash(flashState);
+        setFlashing(Boolean(flashState));
+    }
 
     useEffect(() => {
-        if (flashState === 'increase') {
-            setAnimationClass('flash-green');
-            const timer = setTimeout(() => setAnimationClass(''), 500);
-            return () => clearTimeout(timer);
-        } else if (flashState === 'decrease') {
-            setAnimationClass('flash-red');
-            const timer = setTimeout(() => setAnimationClass(''), 500);
-            return () => clearTimeout(timer);
-        }
-    }, [flashState]);
+        if (!flashing) return;
+        const timer = setTimeout(() => setFlashing(false), 500);
+        return () => clearTimeout(timer);
+    }, [flashing, flashState]);
+
+    const animationClass = !flashing ? '' : flashState === 'increase' ? 'flash-green' : flashState === 'decrease' ? 'flash-red' : '';
 
     const getArrowIcon = () => {
         if (!showArrow || !flashState) return null;

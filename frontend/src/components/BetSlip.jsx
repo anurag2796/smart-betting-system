@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useWallet } from '../context/WalletContext';
+import { useWallet } from '../context/useWallet';
 import api from '../services/api';
 import './BetSlip.css';
 

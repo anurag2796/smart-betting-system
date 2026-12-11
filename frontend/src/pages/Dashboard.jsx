@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useWallet } from '../context/WalletContext';
+import { useWallet } from '../context/useWallet';
 import { useLiveOdds } from '../hooks/useLiveOdds';
 import { useWebSocket } from '../hooks/useWebSocket';
 import OddsCell from '../components/OddsCell';
@@ -19,6 +19,12 @@ const MOCK_MATCHES = [
     { match_id: 5, match: 'PSG vs Marseille', home_odds: 1.65, draw_odds: 4.00, away_odds: 5.50, edge: 0.15, recommendation: 'BET HOME' },
 ];
 
+// Placeholder bankroll curve until the backend serves one
+const makeMockBankrollHistory = () => Array.from({ length: 24 }, (_, i) => ({
+    time: Math.floor(Date.now() / 1000) - (24 - i) * 3600,
+    balance: 1000 + Math.random() * 200 - 100,
+}));
+
 /**
  * Main Trading Terminal Dashboard
  * Bloomberg Terminal-style interface with real-time data streaming
@@ -31,18 +37,11 @@ const Dashboard = () => {
     const [selectedMatch, setSelectedMatch] = useState(null);
     const [stats, setStats] = useState({ total_bets: 0, win_rate: 0 });
     const [recentBets, setRecentBets] = useState([]);
-    const [bankrollHistory, setBankrollHistory] = useState([]);
+    const [bankrollHistory, setBankrollHistory] = useState(makeMockBankrollHistory);
     const [botPaused, setBotPaused] = useState(false);
 
     // Use mock data if WebSocket isn't providing live data
     const displayData = oddsData.length > 0 ? oddsData : MOCK_MATCHES;
-
-    // Fetch initial data
-    useEffect(() => {
-        fetchStats();
-        fetchRecentBets();
-        fetchBankrollHistory();
-    }, []);
 
     const fetchStats = async () => {
         try {
@@ -64,12 +63,14 @@ const Dashboard = () => {
 
     const fetchBankrollHistory = async () => {
         // Mock data for now - in production, fetch from backend
-        const mockData = Array.from({ length: 24 }, (_, i) => ({
-            time: Math.floor(Date.now() / 1000) - (24 - i) * 3600,
-            balance: 1000 + Math.random() * 200 - 100,
-        }));
-        setBankrollHistory(mockData);
+        setBankrollHistory(makeMockBankrollHistory());
     };
+
+    // Fetch initial data
+    useEffect(() => {
+        api.getStats().then(setStats).catch((error) => console.error('Failed to fetch stats:', error));
+        api.getBets(15).then(setRecentBets).catch((error) => console.error('Failed to fetch bets:', error));
+    }, []);
 
     const handleBetPlaced = () => {
         fetchStats();

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import './PerformanceAnalytics.css';
 
@@ -6,18 +6,13 @@ import './PerformanceAnalytics.css';
 const localToday = () => new Date().toLocaleDateString('en-CA');
 
 function PerformanceAnalytics() {
-    const [period, setPeriod] = useState('day'); // 'day', 'week', 'month'
+    const [period] = useState('day'); // 'day', 'week', 'month'
     const [selectedDate, setSelectedDate] = useState(localToday());
     const [report, setReport] = useState(null);
     const [autoBets, setAutoBets] = useState([]);
     const [loading, setLoading] = useState(false);
 
-    useEffect(() => {
-        fetchReport();
-        fetchAutoBets();
-    }, [selectedDate, period]);
-
-    const fetchReport = async () => {
+    const fetchReport = useCallback(async () => {
         setLoading(true);
         try {
             const res = await axios.get(`/betting/daily-report${selectedDate ? `?date=${selectedDate}` : ''}`);
@@ -27,9 +22,9 @@ function PerformanceAnalytics() {
         } finally {
             setLoading(false);
         }
-    };
+    }, [selectedDate]);
 
-    const fetchAutoBets = async () => {
+    const fetchAutoBets = useCallback(async () => {
         // Fetch recent auto-placed bets  
         try {
             const res = await axios.get('/betting/recent-bets?limit=20');
@@ -37,7 +32,13 @@ function PerformanceAnalytics() {
         } catch (error) {
             console.error('Failed to fetch auto bets:', error);
         }
-    };
+    }, []);
+
+    useEffect(() => {
+        fetchReport();
+        fetchAutoBets();
+    }, [fetchReport, fetchAutoBets, period]);
+
 
     const runAutoBetting = async () => {
         if (!window.confirm('Run auto-betting engine for today\'s matches?')) return;
