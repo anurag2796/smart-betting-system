@@ -763,7 +763,9 @@ async def trigger_auto_retrain():
     Trigger automated model retraining (runs auto_retrain.py script).
     Returns immediately and executes in background.
     """
+    import functools
     import subprocess
+    import sys
     import asyncio
     
     try:
@@ -777,9 +779,8 @@ async def trigger_auto_retrain():
         loop = asyncio.get_event_loop()
         await loop.run_in_executor(
             None,
-            subprocess.run,
-            ["python3", script_path],
-            {"cwd": os.path.dirname(os.path.dirname(__file__))}
+            functools.partial(subprocess.run, [sys.executable, script_path],
+                              cwd=os.path.dirname(os.path.dirname(__file__)))
         )
         
         return {

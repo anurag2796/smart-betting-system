@@ -5,7 +5,9 @@ from datetime import datetime
 import os
 
 # Tests point this at a throwaway file so they never touch the real ledger.
-DB_PATH = os.environ.get("SMART_BETS_DB", "./data/smart_bets.db")
+from .paths import DATA_DIR
+
+DB_PATH = os.environ.get("SMART_BETS_DB", os.path.join(DATA_DIR, "smart_bets.db"))
 
 # PostgreSQL with asyncpg (Commented out)
 # DATABASE_URL = "postgresql+asyncpg://postgres:Coloreal%401@localhost:5432/smart_bets"

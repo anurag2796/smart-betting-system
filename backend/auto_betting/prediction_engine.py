@@ -4,11 +4,14 @@ Automated Prediction Engine for Live Betting - CORRECT VERSION
 Uses exact 36 features from the trained XGBoost model.
 """
 
+import os
 import numpy as np
 import xgboost as xgb
 from datetime import datetime
 from typing import Dict, List, Tuple, Optional
 import logging
+
+from backend.paths import MODELS_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +46,7 @@ class PredictionEngine:
     MAX_BETS_PER_DAY = 10
     MIN_STAKE = 5.0
     
-    def __init__(self, model_path: str = "models/model_xgb.json"):
+    def __init__(self, model_path: str = os.path.join(MODELS_DIR, "model_xgb.json")):
         """Load XGBoost model."""
         self.model = xgb.Booster()
         self.model.load_model(model_path)

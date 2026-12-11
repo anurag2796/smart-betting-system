@@ -168,3 +168,31 @@ def test_cashout_value_is_deterministic_and_follows_the_documented_formula():
     assert cash(100, 3.0, "H", kick, now=mid) == pytest.approx(100 * (1 - 0.25) * 0.95)
     assert cash(100, 4.0, "D", kick, now=mid) == pytest.approx((100 + 300 * math.sqrt(0.5)) * 0.95)
     assert cash(100, 3.0, "H", kick, now=kick + dt.timedelta(minutes=101)) == 0.0
+
+
+def test_model_and_data_paths_do_not_depend_on_the_working_directory(tmp_path, monkeypatch):
+    import inspect
+    import os
+    from backend import database, ml_model
+    from backend.auto_betting.prediction_engine import PredictionEngine
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    monkeypatch.chdir(tmp_path)
+    assert ml_model.MODEL_PATH == os.path.join(repo, "models", "model_xgb.json")
+    default = inspect.signature(PredictionEngine.__init__).parameters["model_path"].default
+    assert default == os.path.join(repo, "models", "model_xgb.json")
+    if "SMART_BETS_DB" not in os.environ:
+        assert os.path.isabs(database.DB_PATH)
+
+
+def test_retrain_script_writes_next_to_the_repo_whatever_the_working_directory(tmp_path):
+    import os
+    import subprocess
+    import sys
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = ("import runpy, os; m = runpy.run_path(os.path.join(%r, 'scripts', 'maintenance', 'auto_retrain.py'),"
+            " run_name='not_main'); print(m['MODEL_DIR'])" % repo)
+    env = dict(os.environ, SMART_BETS_DB=str(tmp_path / "x.db"))
+    out = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().splitlines()[-1] == os.path.join(repo, "models")
+    assert not (tmp_path / "logs").exists()

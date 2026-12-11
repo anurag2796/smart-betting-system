@@ -7,7 +7,9 @@ from .database import SyncSessionLocal, Match, Odds
 import pickle
 import os
 
-MODEL_PATH = "models/model_xgb.json"
+from .paths import MODELS_DIR
+
+MODEL_PATH = os.path.join(MODELS_DIR, "model_xgb.json")
 
 def load_training_data(include_odds=False):
     """
@@ -403,7 +405,8 @@ def train_model_with_profit_loss():
         verbose_eval=20
     )
     
-    model_path = 'models/model_profit_weighted.json'
+    os.makedirs(MODELS_DIR, exist_ok=True)
+    model_path = os.path.join(MODELS_DIR, 'model_profit_weighted.json')
     model.save_model(model_path)
     print(f"\n✅ Profit-optimized model saved to {model_path}")
     
@@ -418,7 +421,7 @@ def predict_proba_async(home_odds, draw_odds, away_odds, **features):
     
     
     # Priority 1: Specialist Model
-    specialist_path = "models/model_pl_specialist.json"
+    specialist_path = os.path.join(MODELS_DIR, "model_pl_specialist.json")
     actual_path = MODEL_PATH
     
     if os.path.exists(specialist_path):

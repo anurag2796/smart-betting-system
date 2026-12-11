@@ -13,17 +13,19 @@ import logging
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+from backend.paths import LOGS_DIR, MODELS_DIR
 from backend.ml_model import load_training_data
 from backend.database import SyncSessionLocal, Match, ModelVersion
 import xgboost as xgb
 import json
 
 # Setup logging
+os.makedirs(LOGS_DIR, exist_ok=True)
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     handlers=[
-        logging.FileHandler('logs/retraining.log'),
+        logging.FileHandler(os.path.join(LOGS_DIR, 'retraining.log')),
         logging.StreamHandler()
     ]
 )
@@ -32,7 +34,7 @@ logger = logging.getLogger(__name__)
 # Configuration
 MIN_NEW_MATCHES = 10  # Minimum new matches to trigger retraining
 MIN_HOURS_SINCE_LAST_TRAIN = 24  # Minimum hours between retrains
-MODEL_DIR = "models"
+MODEL_DIR = MODELS_DIR
 
 def should_retrain():
     """Check if retraining is needed based on triggers."""
