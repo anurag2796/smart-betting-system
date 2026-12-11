@@ -43,11 +43,12 @@ class ExecutionService:
             
             async with AsyncSessionLocal() as session:
                 # 1. Get Wallet
-                result = await session.execute(select(Wallet))
+                # Bets are saved as source "System", so they are staked from the System wallet.
+                result = await session.execute(select(Wallet).where(Wallet.owner == "System"))
                 wallet = result.scalars().first()
                 if not wallet:
                     logger.warning("No wallet found. Creating default.")
-                    wallet = Wallet(balance=1000.0)
+                    wallet = Wallet(balance=1000.0, owner="System")
                     session.add(wallet)
                     await session.commit() # Commit to get ID/save
 

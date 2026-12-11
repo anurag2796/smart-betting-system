@@ -114,10 +114,11 @@ def wallet():
 
     from ..database import Bet, SyncSessionLocal, Wallet
     from .train import START_BANK
+    SETTLED = ("WON", "LOST", "CASHOUT")  # a CANCELLED bet was refunded, so it never settled
     with SyncSessionLocal() as s:
         w = s.execute(select(Wallet).where(Wallet.owner == "System")).scalars().first()
         pending = s.scalar(select(func.count(Bet.id)).where(Bet.source == "System", Bet.status == "PENDING")) or 0
-        settled = s.scalar(select(func.count(Bet.id)).where(Bet.source == "System", Bet.status != "PENDING")) or 0
-        profit = s.scalar(select(func.sum(Bet.profit)).where(Bet.source == "System", Bet.status != "PENDING")) or 0.0
+        settled = s.scalar(select(func.count(Bet.id)).where(Bet.source == "System", Bet.status.in_(SETTLED))) or 0
+        profit = s.scalar(select(func.sum(Bet.profit)).where(Bet.source == "System", Bet.status.in_(SETTLED))) or 0.0
     return {"balance": w.balance if w else START_BANK, "start": START_BANK,
             "pending": pending, "settled": settled, "profit": round(profit, 2)}

@@ -481,20 +481,28 @@ async def get_upcoming_matches(db: AsyncSession = Depends(get_db)):
         })
     return data
 
-from pydantic import BaseModel
+from typing import Literal
+from pydantic import BaseModel, Field
 
 class ManualBetRequest(BaseModel):
     match_id: int
-    selection: str # 'H', 'D', 'A'
-    stake: float
-    odds: float
+    selection: Literal["H", "D", "A"]
+    stake: float = Field(gt=0, allow_inf_nan=False)
+    odds: float = Field(gt=1, allow_inf_nan=False)
 
 @app.post("/bets/manual")
 async def place_manual_bet(bet_req: ManualBetRequest, db: AsyncSession = Depends(get_db)):
     """Place a manual bet"""
     from datetime import datetime
-    
-    # 1. Check Balance
+    from sqlalchemy import update
+
+    match = await db.get(Match, bet_req.match_id)
+    if match is None:
+        raise HTTPException(status_code=404, detail="Match not found")
+    if match.full_time_result is not None:
+        raise HTTPException(status_code=400, detail="Match already has a result")
+
+    # 1. Wallet
     res_wallet = await db.execute(select(Wallet).where(Wallet.owner == "User"))
     wallet = res_wallet.scalars().first()
     
@@ -504,11 +512,16 @@ async def place_manual_bet(bet_req: ManualBetRequest, db: AsyncSession = Depends
         db.add(wallet)
         await db.commit() # ensure ID
         await db.refresh(wallet)
-        
-    if wallet.balance < bet_req.stake:
-         raise HTTPException(status_code=400, detail=f"Insufficient funds. Balance: {wallet.balance}")
 
-    # 2. Place Bet
+    # 2. Take the stake in one statement that checks the balance, so two requests cannot both spend it
+    debit = await db.execute(
+        update(Wallet).where(Wallet.id == wallet.id, Wallet.balance >= bet_req.stake)
+        .values(balance=Wallet.balance - bet_req.stake))
+    if debit.rowcount != 1:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail="Insufficient funds")
+
+    # 3. Place Bet
     new_bet = Bet(
         match_id=bet_req.match_id,
         bet_type=bet_req.selection,
@@ -518,16 +531,12 @@ async def place_manual_bet(bet_req: ManualBetRequest, db: AsyncSession = Depends
         source="Manual",
         placed_at=datetime.utcnow(),
     )
-    
     db.add(new_bet)
-    
-    # 3. Deduct Balance
-    wallet.balance -= bet_req.stake
-    
     await db.commit()
     await db.refresh(new_bet)
+    new_balance = await db.scalar(select(Wallet.balance).where(Wallet.id == wallet.id))
     
-    return {"status": "success", "bet_id": new_bet.id, "new_balance": wallet.balance}
+    return {"status": "success", "bet_id": new_bet.id, "new_balance": new_balance}
 
 @app.post("/bets/{bet_id}/cashout")
 async def cashout_bet(bet_id: int, db: AsyncSession = Depends(get_db)):
@@ -582,6 +591,11 @@ async def cancel_bet(bet_id: int, db: AsyncSession = Depends(get_db)):
          
     if bet.status != "PENDING":
         raise HTTPException(status_code=400, detail="Cannot cancel settled bet")
+
+    # A refund is only for bets on matches that have not started; after that the result decides the bet.
+    match = await db.get(Match, bet.match_id)
+    if match is not None and (match.full_time_result is not None or match.date <= datetime.utcnow()):
+        raise HTTPException(status_code=400, detail="Match has started; the bet can no longer be cancelled")
     
     # Refund
     owner = "User" if bet.source == "Manual" else "System"
@@ -683,24 +697,25 @@ async def get_passbook(owner: str = "User", db: AsyncSession = Depends(get_db)):
         "balance": round(running_balance, 2)
     })
     
-    # Build Ledger
+    # Build Ledger (amounts are money: show whole cents)
     for e in events:
+        amount = round(e["amount"], 2)
         if e["type"] == "DEBIT":
-            running_balance -= e["amount"]
+            running_balance = round(running_balance - amount, 2)
             ledger.append({
                 "date": e["time"].isoformat(),
                 "description": e["description"],
-                "debit": e["amount"],
+                "debit": amount,
                 "credit": 0,
                 "balance": running_balance
             })
         else:
-            running_balance += e["amount"]
+            running_balance = round(running_balance + amount, 2)
             ledger.append({
                 "date": e["time"].isoformat(),
                 "description": e["description"],
                 "debit": 0,
-                "credit": e["amount"],
+                "credit": amount,
                 "balance": running_balance
             })
             
