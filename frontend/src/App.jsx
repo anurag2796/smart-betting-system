@@ -69,7 +69,7 @@ const DashboardHome = () => {
         </Grid.Col>
         <Grid.Col span={3}>
           <Paper p="md" shadow="sm" radius="md" withBorder>
-            <Text size="xs" c="dimmed" tt="uppercase" fw={700}>Active Bets</Text>
+            <Text size="xs" c="dimmed" tt="uppercase" fw={700}>Total Bets</Text>
             <Text fw={700} size="xl">{stats.total_bets}</Text>
           </Paper>
         </Grid.Col>
