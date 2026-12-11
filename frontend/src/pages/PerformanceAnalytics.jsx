@@ -2,9 +2,12 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import './PerformanceAnalytics.css';
 
+// Local calendar date as YYYY-MM-DD. toISOString() is UTC and gives tomorrow's date in the evening west of Greenwich.
+const localToday = () => new Date().toLocaleDateString('en-CA');
+
 function PerformanceAnalytics() {
     const [period, setPeriod] = useState('day'); // 'day', 'week', 'month'
-    const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
+    const [selectedDate, setSelectedDate] = useState(localToday());
     const [report, setReport] = useState(null);
     const [autoBets, setAutoBets] = useState([]);
     const [loading, setLoading] = useState(false);
@@ -80,7 +83,7 @@ function PerformanceAnalytics() {
                     type="date"
                     value={selectedDate}
                     onChange={(e) => setSelectedDate(e.target.value)}
-                    max={new Date().toISOString().split('T')[0]}
+                    max={localToday()}
                 />
             </div>
 
