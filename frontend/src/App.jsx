@@ -442,6 +442,11 @@ const Matches = ({ title = "Upcoming Matches", dateRange = "upcoming" }) => {
   };
 
   const placeBet = async () => {
+    // NumberInput reports '' when the field is cleared; the API would answer with a 422 whose detail is a list.
+    if (typeof stake !== 'number' || !(stake > 0)) {
+      alert("Enter a stake greater than 0");
+      return;
+    }
     try {
       await axios.post('/bets/manual', {
         match_id: selectedMatch.id,
@@ -453,7 +458,8 @@ const Matches = ({ title = "Upcoming Matches", dateRange = "upcoming" }) => {
       alert("Bet Placed Successfully!");
       axios.get('/wallet').then(res => setWallet(res.data.balance));
     } catch (err) {
-      alert("Failed to place bet: " + (err.response?.data?.detail || err.message));
+      const detail = err.response?.data?.detail;
+      alert("Failed to place bet: " + (typeof detail === 'string' ? detail : err.message));
     }
   };
 
