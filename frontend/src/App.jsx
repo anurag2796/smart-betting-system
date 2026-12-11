@@ -21,7 +21,7 @@ const DashboardHome = () => {
       try {
         const [statsRes, histRes, walletRes] = await Promise.all([
           axios.get('/stats'),
-          axios.get('/stats/history'),
+          axios.get('/stats/history?limit=3650'),
           axios.get('/wallet')
         ]);
         setStats(statsRes.data);
@@ -38,6 +38,9 @@ const DashboardHome = () => {
 
   if (!stats) return <Text>Loading stats...</Text>;
 
+  // Each history row is one day: profit is that day's profit, roi and bankroll are running figures.
+  const totalProfit = history.reduce((sum, d) => sum + (d.profit || 0), 0);
+
   return (
     <div style={{ paddingTop: 20 }}>
       {/* KPI CARDS */}
@@ -51,8 +54,8 @@ const DashboardHome = () => {
         <Grid.Col span={3}>
           <Paper p="md" shadow="sm" radius="md" withBorder>
             <Text size="xs" c="dimmed" tt="uppercase" fw={700}>Total Profit</Text>
-            <Text fw={700} size="xl" c={history.length > 0 && history[history.length - 1].profit >= 0 ? "teal" : "red"}>
-              ${history.length > 0 ? history[history.length - 1].profit.toFixed(2) : "0.00"}
+            <Text fw={700} size="xl" c={totalProfit >= 0 ? "teal" : "red"}>
+              {totalProfit < 0 ? '-' : ''}${Math.abs(totalProfit).toFixed(2)}
             </Text>
           </Paper>
         </Grid.Col>
@@ -66,7 +69,7 @@ const DashboardHome = () => {
         </Grid.Col>
         <Grid.Col span={3}>
           <Paper p="md" shadow="sm" radius="md" withBorder>
-            <Text size="xs" c="dimmed" tt="uppercase" fw={700}>Active Bets</Text>
+            <Text size="xs" c="dimmed" tt="uppercase" fw={700}>Total Bets</Text>
             <Text fw={700} size="xl">{stats.total_bets}</Text>
           </Paper>
         </Grid.Col>
@@ -439,6 +442,11 @@ const Matches = ({ title = "Upcoming Matches", dateRange = "upcoming" }) => {
   };
 
   const placeBet = async () => {
+    // NumberInput reports '' when the field is cleared; the API would answer with a 422 whose detail is a list.
+    if (typeof stake !== 'number' || !(stake > 0)) {
+      alert("Enter a stake greater than 0");
+      return;
+    }
     try {
       await axios.post('/bets/manual', {
         match_id: selectedMatch.id,
@@ -450,7 +458,8 @@ const Matches = ({ title = "Upcoming Matches", dateRange = "upcoming" }) => {
       alert("Bet Placed Successfully!");
       axios.get('/wallet').then(res => setWallet(res.data.balance));
     } catch (err) {
-      alert("Failed to place bet: " + (err.response?.data?.detail || err.message));
+      const detail = err.response?.data?.detail;
+      alert("Failed to place bet: " + (typeof detail === 'string' ? detail : err.message));
     }
   };
 
@@ -512,7 +521,7 @@ const Matches = ({ title = "Upcoming Matches", dateRange = "upcoming" }) => {
         <Group>
           <Select
             value={selectedLeague}
-            onChange={setSelectedLeague}
+            onChange={(v) => setSelectedLeague(v || 'all')}
             data={[
               { value: 'all', label: '🌍 All Leagues' },
               { value: '39', label: '🏴󠁧󠁢󠁥󠁮󠁧󠁿 Premier League' },

@@ -2,9 +2,12 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import './PerformanceAnalytics.css';
 
+// Local calendar date as YYYY-MM-DD. toISOString() is UTC and gives tomorrow's date in the evening west of Greenwich.
+const localToday = () => new Date().toLocaleDateString('en-CA');
+
 function PerformanceAnalytics() {
     const [period, setPeriod] = useState('day'); // 'day', 'week', 'month'
-    const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
+    const [selectedDate, setSelectedDate] = useState(localToday());
     const [report, setReport] = useState(null);
     const [autoBets, setAutoBets] = useState([]);
     const [loading, setLoading] = useState(false);
@@ -42,7 +45,7 @@ function PerformanceAnalytics() {
         setLoading(true);
         try {
             const res = await axios.post('/betting/auto-run');
-            alert(`✅ Auto-betting complete!\nBets placed: ${res.data.betsplaced}\nTotal staked: $${res.data.total_staked}\nBankroll: $${res.data.bankroll_remaining}`);
+            alert(`✅ Auto-betting complete!\nBets placed: ${res.data.bets_placed}\nTotal staked: $${res.data.total_staked}\nBankroll: $${res.data.bankroll_remaining}`);
             fetchReport();
             fetchAutoBets();
         } catch (error) {
@@ -55,6 +58,14 @@ function PerformanceAnalytics() {
     if (loading) {
         return <div className="analytics-container"><div className="loading">Loading...</div></div>;
     }
+
+    // /betting/daily-report returns only total_bets, bets_won, total_staked and total_profit,
+    // so the rates are derived here instead of read from fields that are never sent.
+    const totalBets = report?.total_bets || 0;
+    const totalStaked = report?.total_staked || 0;
+    const totalProfit = report?.total_profit || 0;
+    const winRate = totalBets > 0 ? `${(100 * (report.bets_won || 0) / totalBets).toFixed(1)}%` : '0%';
+    const roi = totalStaked > 0 ? (100 * totalProfit / totalStaked) : 0;
 
     return (
         <div className="analytics-container">
@@ -72,7 +83,7 @@ function PerformanceAnalytics() {
                     type="date"
                     value={selectedDate}
                     onChange={(e) => setSelectedDate(e.target.value)}
-                    max={new Date().toISOString().split('T')[0]}
+                    max={localToday()}
                 />
             </div>
 
@@ -85,34 +96,25 @@ function PerformanceAnalytics() {
 
                 <div className="metric-card">
                     <div className="metric-label">Win Rate</div>
-                    <div className="metric-value">{report?.win_rate || '0%'}</div>
+                    <div className="metric-value">{winRate}</div>
                 </div>
 
                 <div className="metric-card">
                     <div className="metric-label">ROI</div>
-                    <div className="metric-value" style={{ color: parseFloat(report?.roi) > 0 ? '#22c55e' : '#ef4444' }}>
-                        {report?.roi || '0%'}
+                    <div className="metric-value" style={{ color: roi > 0 ? '#22c55e' : '#ef4444' }}>
+                        {roi.toFixed(1)}%
                     </div>
                 </div>
 
                 <div className="metric-card">
                     <div className="metric-label">Total Staked</div>
-                    <div className="metric-value">${report?.total_staked?.toFixed(2) || '0.00'}</div>
+                    <div className="metric-value">${totalStaked.toFixed(2)}</div>
                 </div>
 
                 <div className="metric-card">
                     <div className="metric-label">Total Profit</div>
-                    <div className="metric-value" style={{ color: report?.total_profit > 0 ? '#22c55e' : '#ef4444' }}>
-                        ${report?.total_profit?.toFixed(2) || '0.00'}
-                    </div>
-                </div>
-
-                <div className="metric-card">
-                    <div className="metric-label">Bankroll Change</div>
-                    <div className="metric-value">
-                        {report && report.bankroll_end !== undefined && report.bankroll_start !== undefined
-                            ? `$${(report.bankroll_end - report.bankroll_start).toFixed(2)}`
-                            : '$0.00'}
+                    <div className="metric-value" style={{ color: totalProfit > 0 ? '#22c55e' : '#ef4444' }}>
+                        {totalProfit < 0 ? '-' : ''}${Math.abs(totalProfit).toFixed(2)}
                     </div>
                 </div>
             </div>
@@ -180,28 +182,16 @@ function PerformanceAnalytics() {
                             <strong>{report.bets_won}</strong>
                         </div>
                         <div className="stat-row">
-                            <span>Bets Lost:</span>
-                            <strong>{report.bets_lost}</strong>
-                        </div>
-                        <div className="stat-row">
                             <span>Win Rate:</span>
-                            <strong>{report.win_rate}</strong>
+                            <strong>{winRate}</strong>
                         </div>
                         <div className="stat-row">
-                            <span>Average Odds:</span>
-                            <strong>{report.avg_odds?.toFixed(2)}</strong>
+                            <span>Total Staked:</span>
+                            <strong>${totalStaked.toFixed(2)}</strong>
                         </div>
                         <div className="stat-row">
-                            <span>Average Edge:</span>
-                            <strong>{report.avg_edge}</strong>
-                        </div>
-                        <div className="stat-row">
-                            <span>Bankroll Start:</span>
-                            <strong>${report.bankroll_start?.toFixed(2)}</strong>
-                        </div>
-                        <div className="stat-row">
-                            <span>Bankroll End:</span>
-                            <strong>${report.bankroll_end?.toFixed(2)}</strong>
+                            <span>Total Profit:</span>
+                            <strong>{totalProfit < 0 ? '-' : ''}${Math.abs(totalProfit).toFixed(2)}</strong>
                         </div>
                     </div>
                 )}
