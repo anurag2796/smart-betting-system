@@ -100,3 +100,58 @@ async def test_manual_bet_without_server_odds_is_refused_and_costs_nothing():
         r = await c.post("/bets/manual", json={"match_id": mid, "selection": "H", "stake": 10, "odds": 5.0})
     assert r.status_code == 400, r.text
     assert await _balance("User") == 1000.0
+
+
+@pytest.mark.parametrize("override", [
+    '"odds": NaN', '"odds": Infinity', '"odds": "2.0"', '"odds": 1.0', '"odds": 0.5', '"odds": 1000000.0',
+    '"odds": true', '"odds": null',
+    '"model_prob": NaN', '"model_prob": -Infinity', '"model_prob": "0.6"', '"model_prob": 0',
+    '"model_prob": 1', '"model_prob": 1.5', '"model_prob": -0.2',
+])
+async def test_process_signal_rejects_bad_numbers_with_no_bet_and_no_debit(monkeypatch, override):
+    from sqlalchemy import select
+    execution = _fake_redis(monkeypatch)
+    await _wallets(system=1000.0)
+    mid = await _match(hours_from_now=24)
+    home, _ = await _team_names(mid)
+    fields = {"match_id": mid, "selection": home, "odds": 2.0, "model_prob": 0.6}
+    key = override.split(":")[0].strip('"')
+    parts = [f'"{k}": {execution.json.dumps(v)}' for k, v in fields.items() if k != key]
+    payload = "{" + ", ".join(parts + [override]) + "}"
+    await execution.ExecutionService().process_signal(payload)
+    async with AsyncSessionLocal() as s:
+        assert (await s.execute(select(Bet))).scalars().all() == []
+    assert await _balance("System") == 1000.0
+
+
+async def test_process_signal_with_a_non_finite_stake_is_skipped(monkeypatch):
+    import json
+    from sqlalchemy import select
+    execution = _fake_redis(monkeypatch)
+    await _wallets(system=1000.0)
+    mid = await _match(hours_from_now=24)
+    home, _ = await _team_names(mid)
+    svc = execution.ExecutionService()
+    monkeypatch.setattr(svc, "calculate_kelly", lambda *a, **k: float("nan"))
+    await svc.process_signal(json.dumps({"match_id": mid, "selection": home, "odds": 2.0, "model_prob": 0.6}))
+    async with AsyncSessionLocal() as s:
+        assert (await s.execute(select(Bet))).scalars().all() == []
+    assert await _balance("System") == 1000.0
+
+
+async def test_simultaneous_signals_cannot_overspend_the_wallet(monkeypatch):
+    import asyncio
+    import json
+    from sqlalchemy import select
+    execution = _fake_redis(monkeypatch)
+    await _wallets(system=100.0)
+    mid = await _match(hours_from_now=24)
+    home, _ = await _team_names(mid)
+    svc = execution.ExecutionService()
+    monkeypatch.setattr(svc, "calculate_kelly", lambda *a, **k: 60.0)
+    payload = json.dumps({"match_id": mid, "selection": home, "odds": 2.0, "model_prob": 0.6})
+    await asyncio.gather(*[svc.process_signal(payload) for _ in range(4)])
+    async with AsyncSessionLocal() as s:
+        bets = (await s.execute(select(Bet))).scalars().all()
+    assert len(bets) == 1
+    assert await _balance("System") == 40.0

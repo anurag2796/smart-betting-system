@@ -1,9 +1,13 @@
 import asyncio
+import math
 from datetime import datetime
+from typing import Optional, Union
 import json
 import logging
 import os
 import redis.asyncio as redis
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import update
 from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -16,6 +20,19 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("execution")
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
+
+MAX_SIGNAL_ODDS = 100.0
+
+
+class BetSignal(BaseModel):
+    """A signal off the message bus. Numbers must be real finite JSON numbers within sane bounds."""
+    model_config = ConfigDict(extra="allow")
+
+    odds: float = Field(gt=1, le=MAX_SIGNAL_ODDS, strict=True, allow_inf_nan=False)
+    model_prob: float = Field(gt=0, lt=1, strict=True, allow_inf_nan=False)
+    selection: str
+    match_id: Optional[Union[int, str]] = None
+
 
 class ExecutionService:
     def __init__(self):
@@ -42,6 +59,11 @@ class ExecutionService:
         try:
             data = json.loads(payload)
             logger.info(f"Received signal: {data}")
+            try:
+                signal = BetSignal.model_validate(data)
+            except ValidationError as e:
+                logger.warning(f"Rejected malformed signal: {e.error_count()} invalid field(s)")
+                return
             
             async with AsyncSessionLocal() as session:
                 # 1. Get Wallet
@@ -56,26 +78,33 @@ class ExecutionService:
 
                 # 2. Calculate Stake (Kelly)
                 bankroll = wallet.balance
-                odds = data["odds"]
-                prob = data["model_prob"]
+                odds = signal.odds
+                prob = signal.model_prob
                 
                 stake = self.calculate_kelly(bankroll, prob, odds)
                 
-                if stake <= 0:
-                    logger.info("Calculated stake is 0. Skipping.")
+                if not math.isfinite(stake) or stake <= 0:
+                    logger.info("Calculated stake is not a positive number. Skipping.")
                     return
 
                 # 3. Link the signal to one of our matches. A bet that points at no match could never settle,
                 # so a signal we cannot link is dropped before any money moves.
-                match = await self._find_match(session, data.get("match_id"))
-                bet_type = self._outcome_code(match, data.get("selection"))
+                match = await self._find_match(session, signal.match_id)
+                bet_type = self._outcome_code(match, signal.selection)
                 if match is None or bet_type is None or match.full_time_result is not None \
                         or match.date <= datetime.utcnow():
                     logger.warning(f"Signal is not for an open fixture/known outcome, skipping: {data}")
                     return
 
-                # 4. Take the stake and save the bet in one transaction (virtual money only)
-                wallet.balance -= stake
+                # 4. Take the stake and save the bet in one transaction (virtual money only).
+                # The debit checks the balance in the same statement, so two signals cannot both spend it.
+                debit = await session.execute(
+                    update(Wallet).where(Wallet.id == wallet.id, Wallet.balance >= stake)
+                    .values(balance=Wallet.balance - stake))
+                if debit.rowcount != 1:
+                    await session.rollback()
+                    logger.warning("Insufficient balance for signal. Skipping.")
+                    return
                 session.add(Bet(
                     match_id=match.id,
                     bet_type=bet_type,
@@ -86,7 +115,7 @@ class ExecutionService:
                     profit=0.0,
                 ))
                 await session.commit()
-                logger.info(f"PLACED BET: Stake {stake:.2f} on {data['selection']} @ {odds}")
+                logger.info(f"PLACED BET: Stake {stake:.2f} on {signal.selection} @ {odds}")
 
         except Exception as e:
             logger.error(f"Error processing signal: {e}")
