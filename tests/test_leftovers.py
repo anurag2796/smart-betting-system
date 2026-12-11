@@ -28,3 +28,51 @@ def test_backtest_leaves_the_ledger_alone_when_training_fails(monkeypatch):
     from backend import betting_engine
     monkeypatch.setattr("backend.ml_model.train_model_time_series", lambda cutoff: (None, 0), raising=False)
     assert betting_engine.run_backtest() == {"error": "Training failed or no data"}
+
+
+def _fake_redis(monkeypatch):
+    import types
+    fake = types.ModuleType("redis")
+    fake_async = types.ModuleType("redis.asyncio")
+    fake_async.from_url = lambda *a, **k: types.SimpleNamespace(pubsub=lambda: None)
+    fake.asyncio = fake_async
+    monkeypatch.setitem(sys.modules, "redis", fake)
+    monkeypatch.setitem(sys.modules, "redis.asyncio", fake_async)
+    sys.modules.pop("backend.services.execution", None)
+    from backend.services import execution
+    return execution
+
+
+async def _team_names(match_id):
+    from backend.database import Match, Team
+    async with AsyncSessionLocal() as s:
+        m = await s.get(Match, match_id)
+        return (await s.get(Team, m.home_team_id)).name, (await s.get(Team, m.away_team_id)).name
+
+
+async def test_process_signal_commits_the_bet_and_the_stake(monkeypatch):
+    import json
+    from sqlalchemy import select
+    execution = _fake_redis(monkeypatch)
+    await _wallets(system=1000.0)
+    mid = await _match(hours_from_now=24)
+    home, _ = await _team_names(mid)
+    svc = execution.ExecutionService()
+    await svc.process_signal(json.dumps({"match_id": mid, "selection": home, "odds": 2.0, "model_prob": 0.6}))
+    async with AsyncSessionLocal() as s:
+        bets = (await s.execute(select(Bet))).scalars().all()
+    assert [(b.match_id, b.bet_type, b.stake, b.odds_taken, b.status) for b in bets] == [(mid, "H", 25.0, 2.0, "PENDING")]
+    assert await _balance("System") == 975.0
+
+
+async def test_process_signal_for_an_unknown_match_moves_no_money(monkeypatch):
+    import json
+    from sqlalchemy import select
+    execution = _fake_redis(monkeypatch)
+    await _wallets(system=1000.0)
+    svc = execution.ExecutionService()
+    await svc.process_signal(json.dumps({"match_id": "abc-not-ours", "selection": "Nobody", "odds": 2.0,
+                                         "model_prob": 0.6}))
+    async with AsyncSessionLocal() as s:
+        assert (await s.execute(select(Bet))).scalars().all() == []
+    assert await _balance("System") == 1000.0

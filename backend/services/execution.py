@@ -1,10 +1,12 @@
 import asyncio
+from datetime import datetime
 import json
 import logging
 import os
 import redis.asyncio as redis
 from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 from backend.database import AsyncSessionLocal, Wallet, Bet, Match
 
 # Note: We need to ensure backend module is in pythonpath usually
@@ -63,37 +65,57 @@ class ExecutionService:
                     logger.info("Calculated stake is 0. Skipping.")
                     return
 
-                # 3. Place Bet (Mock API Call)
-                # placed_success = await place_bet_api(stake, data)
-                placed_success = True # Mock
-                
-                if placed_success:
-                    # 4. Update DB
-                    wallet.balance -= stake
-                    new_bet = Bet(
-                        # match_id is string in our signal but int in DB? 
-                        # We might need to map it or create the match record if it doesn't exist.
-                        # For now, let's assume we skip foreign key constraint or we handle it.
-                        # Since this is a prototype, I'll mock match_id or try to find it.
-                        # Ideally Ingester should have saved Match to DB.
-                        # Let's just log it for now if we can't link it easily without Match ID sync.
-                        bet_type=data["selection"], # This assumes selection is 'H', 'D', 'A' or similar. 
-                                                    # In signal it is team name. Need mapping. 
-                        stake=stake,
-                        odds_taken=odds,
-                        status="PENDING",
-                        profit=0.0
-                    )
-                    # Note: We can't save to DB easily if match_id is required and we don't have it.
-                    # We would need to look up Match by team names/date.
-                    # For this implementation step, let's just Log it clearly.
-                    
-                    logger.info(f"PLACING BET: Stake {stake:.2f} on {data['selection']} @ {odds}")
-                    session.add(new_bet) # Will fail if match_id is null and schema requires it
-                    # await session.commit() 
-                    
+                # 3. Link the signal to one of our matches. A bet that points at no match could never settle,
+                # so a signal we cannot link is dropped before any money moves.
+                match = await self._find_match(session, data.get("match_id"))
+                bet_type = self._outcome_code(match, data.get("selection"))
+                if match is None or bet_type is None or match.full_time_result is not None \
+                        or match.date <= datetime.utcnow():
+                    logger.warning(f"Signal is not for an open fixture/known outcome, skipping: {data}")
+                    return
+
+                # 4. Take the stake and save the bet in one transaction (virtual money only)
+                wallet.balance -= stake
+                session.add(Bet(
+                    match_id=match.id,
+                    bet_type=bet_type,
+                    stake=stake,
+                    odds_taken=odds,
+                    status="PENDING",
+                    source="System",
+                    profit=0.0,
+                ))
+                await session.commit()
+                logger.info(f"PLACED BET: Stake {stake:.2f} on {data['selection']} @ {odds}")
+
         except Exception as e:
             logger.error(f"Error processing signal: {e}")
+
+    @staticmethod
+    async def _find_match(session, match_id):
+        try:
+            match_id = int(match_id)
+        except (TypeError, ValueError):
+            return None
+        result = await session.execute(
+            select(Match).options(selectinload(Match.home_team), selectinload(Match.away_team))
+            .where(Match.id == match_id))
+        return result.scalars().first()
+
+    @staticmethod
+    def _outcome_code(match, selection):
+        """'H', 'D' or 'A' for a signal selection given as a code or as a team name."""
+        if match is None:
+            return None
+        if selection in ("H", "D", "A"):
+            return selection
+        if selection == "Draw":
+            return "D"
+        if match.home_team is not None and selection == match.home_team.name:
+            return "H"
+        if match.away_team is not None and selection == match.away_team.name:
+            return "A"
+        return None
 
     def calculate_kelly(self, bankroll, prob, odds, fraction=0.25):
         if odds <= 1: return 0.0
