@@ -135,3 +135,23 @@ def fair_probs(h, d, a):
     total = inv.sum(axis=0)
     p = inv / total
     return p[0], p[1], p[2], total
+
+
+def load_local_soccerdata_index(soccerdata_root: str | None = None) -> dict[str, list[str]]:
+    """Read-only discovery bridge into the local soccerdata cache (no network calls)."""
+    root = soccerdata_root or os.environ.get("SOCCERDATA_DIR") or os.path.join(os.path.expanduser("~"), "soccerdata", "data")
+    index: dict[str, list[str]] = {}
+    if not os.path.isdir(root):
+        return index
+    for provider in ("FotMob", "Sofascore", "WhoScored"):
+        pdir = os.path.join(root, provider)
+        if not os.path.isdir(pdir):
+            continue
+        files: list[str] = []
+        for dirpath, _dirnames, filenames in os.walk(pdir):
+            for fn in sorted(filenames):
+                if fn.endswith((".json", ".csv", ".parquet", ".html")):
+                    files.append(os.path.join(dirpath, fn))
+        if files:
+            index[provider] = files
+    return index

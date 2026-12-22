@@ -41,19 +41,39 @@ class WalkForwardValidator:
         self.bets_lost = 0
     
     def calculate_kelly_stake(self, edge: float, odds: float) -> float:
-        """Calculate Kelly stake for a single bet"""
+        """Calculate exact Kelly stake from probability edge (p - 1/odds) and decimal odds."""
         if edge <= 0 or odds <= 1:
             return 0.0
-        
-        b = odds - 1  # Net odds
-        optimal_fraction = edge / b
+
+        # f* = (p * odds - 1) / (odds - 1) = (edge * odds) / (odds - 1)
+        optimal_fraction = (edge * odds) / (odds - 1.0)
         safe_fraction = optimal_fraction * self.kelly_fraction
-        
-        # Cap at 10% of bankroll
-        safe_fraction = min(safe_fraction, 0.10)
-        
+
+        # Cap at 5% of bankroll
+        safe_fraction = min(safe_fraction, 0.05)
+
         stake = self.bankroll * safe_fraction
         return max(stake, 0.0)
+
+
+def chronological_splits(df: pd.DataFrame, date_col: str = "date", n_splits: int = 3, embargo_days: int = 2):
+    """Yield strictly chronological (train_idx, test_idx) splits with an embargo gap."""
+    ordered = df.sort_values(date_col)
+    dates = pd.to_datetime(ordered[date_col])
+    n = len(ordered)
+    if n < (n_splits + 1):
+        raise ValueError("not enough rows for chronological walk-forward splits")
+    fold_size = n // (n_splits + 1)
+    for k in range(1, n_splits + 1):
+        train_end = k * fold_size
+        cutoff_date = dates.iloc[train_end - 1]
+        test_start_date = cutoff_date + pd.Timedelta(days=embargo_days)
+        train_idx = ordered.index[:train_end].tolist()
+        test_end = (k + 1) * fold_size if k < n_splits else n
+        cand = ordered.iloc[train_end:test_end]
+        test_idx = cand[pd.to_datetime(cand[date_col]) >= test_start_date].index.tolist()
+        if train_idx and test_idx:
+            yield train_idx, test_idx
     
     def simulate_bet(self, prob_predictions: np.ndarray, odds: np.ndarray, true_outcome: int):
         """
