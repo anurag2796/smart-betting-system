@@ -113,14 +113,16 @@ async def run_auto_betting(db: AsyncSession = Depends(get_db)):
         
         # 4. Generate predictions
         engine = PredictionEngine()
-        recommendations = engine.generate_predictions(matches_data, wallet.balance)
+        recommendations = engine.generate_predictions(matches_data, float(wallet.balance))
         
         # 5. Place bets
         bets_placed = []
         total_staked = 0.0
+        from decimal import Decimal, ROUND_HALF_UP
         
         for rec in recommendations:
-            if wallet.balance < rec['stake']:
+            rec_stake_dec = Decimal(str(rec['stake'])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if Decimal(str(wallet.balance)) < rec_stake_dec:
                 logger.warning(f"Insufficient funds for recommended bet on {rec['home_team']}")
                 break
 
@@ -151,7 +153,7 @@ async def run_auto_betting(db: AsyncSession = Depends(get_db)):
                 'bb': float(wallet.balance)
             })
             
-            wallet.balance -= rec['stake']
+            wallet.balance = Decimal(str(wallet.balance)) - rec_stake_dec
             total_staked += rec['stake']
             bets_placed.append({
                 'match': f"{rec['home_team']} vs {rec['away_team']}",

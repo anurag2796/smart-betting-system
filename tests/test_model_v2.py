@@ -282,7 +282,7 @@ def test_bet_on_a_rescheduled_fixture_settles_and_is_not_placed_twice(tmp_path, 
         assert b.status == "WON" and b.match_id == new_id
         assert b.clv == pytest.approx(fair_probs(2.2, 3.4, 3.3)[0] * 2.5 - 1)
         after = s.execute(select(Wallet).where(Wallet.owner == "System")).scalar_one().balance
-        assert after == pytest.approx(before + b.stake * 2.5)
+        assert float(after) == pytest.approx(float(before) + b.stake * 2.5, abs=0.01)
 
 
 def _auto_bet(stake=100.0):
@@ -298,7 +298,8 @@ def _auto_bet(stake=100.0):
             s.add(w)
         s.add(AutomatedBet(match_id=match_id, selected_outcome="H", stake=stake, odds=2.0,
                            bankroll_before=w.balance, placed_at=pd.Timestamp("2031-04-30").to_pydatetime()))
-        w.balance -= stake
+        from decimal import Decimal
+        w.balance = Decimal(str(w.balance)) - Decimal(str(stake))
         s.commit()
         return match_id, w.balance
 
@@ -345,6 +346,6 @@ def test_passbook_opening_deposit_counts_auto_betting_stakes():
             + sum(b.stake for b in manual if b.status == "CANCELLED")
     opening = rows[-1]  # newest first, so the opening deposit is last
     assert opening["description"] == "Initial Deposit"
-    assert opening["credit"] == pytest.approx(balance + staked - returned, abs=0.01)
+    assert opening["credit"] == pytest.approx(float(balance) + staked - returned, abs=0.01)
     assert rows[0]["balance"] == pytest.approx(balance, abs=0.01)
     assert any("Auto Bet Placed" in r["description"] for r in rows)

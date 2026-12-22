@@ -4,6 +4,7 @@ import os
 from datetime import timedelta
 from sqlalchemy import select, and_
 from backend.database import AsyncSessionLocal, Bet, Match, OddsHistory
+from backend.model_v2.devig import clv_against_fair
 
 # Need to ensure pythonpath is set if running standalone
 logging.basicConfig(level=logging.INFO)
@@ -55,20 +56,22 @@ class CLVTracker:
                 if closing_line:
                     # Get correct odds based on bet selection
                     c_odds = 0.0
-                    if bet.bet_type == 'H' or bet.bet_type == match.home_team.name: # Flexible check
-                        c_odds = closing_line.home_win
-                    elif bet.bet_type == 'D' or bet.bet_type == 'Draw':
-                        c_odds = closing_line.draw
-                    elif bet.bet_type == 'A' or bet.bet_type == match.away_team.name:
-                        c_odds = closing_line.away_win
-                        
-                    if c_odds > 0:
-                        bet.closing_odds = c_odds
-                        # CLV formula: (taken_odds / closing_odds) - 1
-                        # If I took 2.0 and it closed 1.8. (2.0/1.8)-1 = +11% CLV. Good.
-                        # If I took 1.8 and it closed 2.0. (1.8/2.0)-1 = -10% CLV. Bad.
-                        bet.clv = (bet.odds_taken / c_odds) - 1
-                        logger.info(f"Updated CLV for Bet {bet.id}: {bet.clv:.4f}")
+                    if closing_line.home_win and closing_line.draw and closing_line.away_win:
+                        triple = [closing_line.home_win, closing_line.draw, closing_line.away_win]
+                        idx = None
+                        if bet.bet_type == 'H' or (match.home_team and bet.bet_type == match.home_team.name):
+                            c_odds = closing_line.home_win
+                            idx = 0
+                        elif bet.bet_type == 'D' or bet.bet_type == 'Draw':
+                            c_odds = closing_line.draw
+                            idx = 1
+                        elif bet.bet_type == 'A' or (match.away_team and bet.bet_type == match.away_team.name):
+                            c_odds = closing_line.away_win
+                            idx = 2
+                        if idx is not None and c_odds > 1.0 and min(triple) > 1.0:
+                            bet.closing_odds = c_odds
+                            bet.clv = clv_against_fair(bet.odds_taken, triple, idx, method="power")
+                            logger.info(f"Updated de-vigged CLV for Bet {bet.id}: {bet.clv:.4f}")
             
             await session.commit()
 

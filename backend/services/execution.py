@@ -1,6 +1,7 @@
 import asyncio
 import math
-from datetime import datetime
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, Union
 import json
 import logging
@@ -12,6 +13,7 @@ from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from backend.database import AsyncSessionLocal, Wallet, Bet, Match
+from backend.wallet_ops import check_risk_limits
 
 # Note: We need to ensure backend module is in pythonpath usually
 # For this script run, we might need to adjust path or run as module
@@ -76,8 +78,15 @@ class ExecutionService:
                     session.add(wallet)
                     await session.commit() # Commit to get ID/save
 
+                # 1b. Persistent fail-closed risk control & kill-switch check (paper-only).
+                allowed, risk_reason = await check_risk_limits(session, wallet.balance)
+                if not allowed:
+                    await session.rollback()
+                    logger.warning(f"Risk gate blocked signal: {risk_reason}")
+                    return
+
                 # 2. Calculate Stake (Kelly)
-                bankroll = wallet.balance
+                bankroll = float(wallet.balance)
                 odds = signal.odds
                 prob = signal.model_prob
                 
@@ -92,15 +101,16 @@ class ExecutionService:
                 match = await self._find_match(session, signal.match_id)
                 bet_type = self._outcome_code(match, signal.selection)
                 if match is None or bet_type is None or match.full_time_result is not None \
-                        or match.date <= datetime.utcnow():
+                        or match.date <= datetime.now(timezone.utc).replace(tzinfo=None):
                     logger.warning(f"Signal is not for an open fixture/known outcome, skipping: {data}")
                     return
 
                 # 4. Take the stake and save the bet in one transaction (virtual money only).
                 # The debit checks the balance in the same statement, so two signals cannot both spend it.
+                stake_dec = Decimal(str(stake)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 debit = await session.execute(
-                    update(Wallet).where(Wallet.id == wallet.id, Wallet.balance >= stake)
-                    .values(balance=Wallet.balance - stake))
+                    update(Wallet).where(Wallet.id == wallet.id, Wallet.balance >= stake_dec)
+                    .values(balance=Wallet.balance - stake_dec))
                 if debit.rowcount != 1:
                     await session.rollback()
                     logger.warning("Insufficient balance for signal. Skipping.")
@@ -147,16 +157,14 @@ class ExecutionService:
         return None
 
     def calculate_kelly(self, bankroll, prob, odds, fraction=0.25):
-        if odds <= 1: return 0.0
-        b = odds - 1
-        q = 1 - prob
-        f_star = (b * prob - q) / b
-        
-        if f_star <= 0: return 0.0
-        
-        # Max cap 2.5% of bankroll per bet for safety
+        if odds <= 1.0 or not (0.0 < prob < 1.0) or bankroll <= 0:
+            return 0.0
+        # Exact Kelly formula: f* = (p * odds - 1) / (odds - 1)
+        f_star = (prob * odds - 1.0) / (odds - 1.0)
+        if f_star <= 0.0:
+            return 0.0
         safe_stake = min(f_star * fraction, 0.025)
-        return bankroll * safe_stake
+        return float(bankroll) * safe_stake
 
 if __name__ == "__main__":
     service = ExecutionService()

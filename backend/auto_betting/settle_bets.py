@@ -80,8 +80,10 @@ async def settle_completed_bets(db=None):
         logger.info(f"Settled bet {bet_id}: {bet_result}, profit ${profit:.2f}")
 
     if total_payout:
+        from decimal import Decimal, ROUND_HALF_UP
+        payout_dec = Decimal(str(total_payout)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         await db.execute(update(Wallet).where(Wallet.id == wallet_id)
-                         .values(balance=Wallet.balance + total_payout))
+                         .values(balance=Wallet.balance + payout_dec))
     await db.commit()
 
     new_balance = (await db.execute(select(Wallet.balance).where(Wallet.id == wallet_id))).scalar()

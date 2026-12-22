@@ -124,7 +124,7 @@ def settle() -> dict:
             won = m.full_time_result == b.bet_type
             values = {"status": "WON" if won else "LOST", "match_id": new_match_id,
                       "profit": b.stake * (b.odds_taken - 1) if won else -b.stake,
-                      "settled_at": dt.datetime.utcnow()}
+                      "settled_at": dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)}
             c = close.get((m.date, m.home_team.name, m.away_team.name))
             if c and all(x == x for x in c):
                 q = fair_probs(*c)["HDA".index(b.bet_type)]
@@ -137,7 +137,9 @@ def settle() -> dict:
                 payout += b.stake * b.odds_taken  # stake was taken when the bet was placed
             n += 1
         if payout:
-            s.execute(update(Wallet).where(Wallet.id == wallet_id).values(balance=Wallet.balance + payout))
+            from decimal import Decimal, ROUND_HALF_UP
+            payout_dec = Decimal(str(payout)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            s.execute(update(Wallet).where(Wallet.id == wallet_id).values(balance=Wallet.balance + payout_dec))
         s.commit()
         _daily_stats(s)
     return {"settled": n}
@@ -167,13 +169,15 @@ def place() -> dict:
             same = [r.id for r in _same_game_rows(s, m)]
             if s.execute(select(Bet).where(Bet.match_id.in_(same), Bet.source == "System")).scalars().first():
                 continue
-            stake = round(w.balance * pick["stake"] / START_BANK, 2)
+            stake = round(float(w.balance) * pick["stake"] / START_BANK, 2)
             if stake < 1:
                 continue
+            from decimal import Decimal, ROUND_HALF_UP
+            stake_dec = Decimal(str(stake)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             s.add(Bet(match_id=m.id, bet_type=SIDE[pick["pick"]], stake=stake,
                       odds_taken=pick["price"], status="PENDING", source="System",
                       clv=null()))  # unknown until the closing line is in (None would get the column's 0.0 default)
-            w.balance -= stake
+            w.balance = Decimal(str(w.balance)) - stake_dec
             placed += 1
         s.commit()
     return {"placed": placed}

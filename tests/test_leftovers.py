@@ -331,4 +331,4 @@ async def test_cashout_races_with_cancel_pay_once():
         rs = await asyncio.gather(c.post(f"/bets/{bet_id}/cashout"), c.post(f"/bets/{bet_id}/cancel"))
     assert sorted(r.status_code for r in rs) == [200, 400], [r.text for r in rs]
     bal = await _balance("User")
-    assert bal in (pytest.approx(1095.0), pytest.approx(1100.0))
+    assert float(bal) in (pytest.approx(1095.0), pytest.approx(1100.0))
