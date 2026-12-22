@@ -136,3 +136,67 @@ def test_paper_only_no_live_bookmaker_submission():
         txt = p.read_text(encoding="utf-8").lower()
         assert "place_real_order" not in txt
         assert "betfair_api_key" not in txt
+
+
+def test_kelly_known_p55_odds2_and_cap():
+    # p=0.55, odds=2.0 => probability edge = 0.05, full Kelly = (0.55*2 - 1)/(2 - 1) = 0.10.
+    assert math.isclose(calculate_kelly_stake(0.05, 2.0, 1000.0, kelly_fraction=1.0), 50.0, abs_tol=1e-6)  # 5% cap
+    assert math.isclose(calculate_kelly_stake(0.05, 2.0, 1000.0, kelly_fraction=0.25), 25.0, abs_tol=1e-6)
+
+
+def test_devig_numerical_edge_cases():
+    # Near-zero margin (overround ~ 1.0001) and extreme favorite/longshot odds.
+    for odds in ([1.9999, 2.0001], [1.08, 12.0, 26.0], [1.01, 50.0]):
+        for fn in (devig_proportional, devig_power, devig_shin):
+            probs, ov = fn(odds)
+            assert ov >= 0.999
+            assert math.isclose(float(probs.sum()), 1.0, abs_tol=1e-9)
+            assert np.all(np.isfinite(probs)) and np.all((probs > 0.0) & (probs < 1.0))
+
+
+def test_existing_legacy_sqlite_migration_and_kill_switch_restart_persistence(tmp_path):
+    """Populated legacy DB (Float wallet, no risk_controls) migrates cleanly and persists kill-switch across restart."""
+    import sqlite3
+
+    db = tmp_path / "legacy_populated.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE wallets (id INTEGER PRIMARY KEY, balance FLOAT, owner VARCHAR UNIQUE)")
+    conn.execute("INSERT INTO wallets (id, balance, owner) VALUES (1, 1234.56, 'System')")
+    conn.execute("INSERT INTO wallets (id, balance, owner) VALUES (2, 5000.00, 'User')")
+    conn.commit()
+    conn.close()
+
+    async def _phase1_migrate_and_trip():
+        eng = create_async_engine(f"sqlite+aiosqlite:///{db}", connect_args={"timeout": 30})
+        async with eng.begin() as c:
+            await c.run_sync(Base.metadata.create_all)
+        maker = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
+        async with maker() as s:
+            from sqlalchemy import select
+            w = (await s.execute(select(Wallet).where(Wallet.owner == "System"))).scalar_one()
+            assert math.isclose(float(w.balance), 1234.56, abs_tol=1e-6)
+            ok, msg = await check_risk_limits(s, w.balance, daily_pnl=Decimal("0.00"))
+            assert ok and msg == "ok"
+            # Trip kill-switch via daily loss cap and commit
+            ok2, msg2 = await check_risk_limits(s, w.balance, daily_pnl=Decimal("-300.00"))
+            assert not ok2 and msg2 == "daily_loss_cap_breached"
+            await s.commit()
+        await eng.dispose()
+
+    async def _phase2_after_restart():
+        eng = create_async_engine(f"sqlite+aiosqlite:///{db}", connect_args={"timeout": 30})
+        maker = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
+        async with maker() as s:
+            from sqlalchemy import select
+            w = (await s.execute(select(Wallet).where(Wallet.owner == "System"))).scalar_one()
+            assert math.isclose(float(w.balance), 1234.56, abs_tol=1e-6)
+            # Kill-switch MUST stay engaged across full process/engine restart
+            ok, msg = await check_risk_limits(s, w.balance, daily_pnl=Decimal("0.00"))
+            assert not ok and msg == "kill_switch_engaged"
+            # Existing User wallet untouched
+            wu = (await s.execute(select(Wallet).where(Wallet.owner == "User"))).scalar_one()
+            assert math.isclose(float(wu.balance), 5000.00, abs_tol=1e-6)
+        await eng.dispose()
+
+    asyncio.run(_phase1_migrate_and_trip())
+    asyncio.run(_phase2_after_restart())
