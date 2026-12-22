@@ -123,39 +123,33 @@ def calculate_implied_prob(odds):
 
 def calculate_kelly_stake(edge: float, odds: float, bankroll: float, kelly_fraction: float = KELLY_FRACTION) -> float:
     """
-    Calculate optimal stake using Kelly Criterion with fractional protection.
-    
+    Calculate optimal stake using exact Kelly Criterion with fractional protection.
+
     Args:
-        edge: Model probability - Implied probability
-        odds: Decimal odds
+        edge: Probability edge (model_prob - 1 / odds)
+        odds: Decimal odds (> 1.0)
         bankroll: Current bankroll
-        kelly_fraction: Fraction of Kelly to bet (default 0.5 = Half Kelly)
-    
+        kelly_fraction: Fraction of Kelly to bet (default 0.25 = Quarter Kelly)
+
     Returns:
         Stake amount in currency units
     """
-    if edge <= 0 or odds <= 1:
-        return 0
-    
-    # Kelly formula: f* = (bp - q) / b
-    # where b = odds - 1, p = model_prob, q = 1 - p
-    # Simplified for edge: f* = edge / (odds - 1)
-    
-    b = odds - 1  # Net odds
-    optimal_fraction = edge / b
-    
-    # Apply fractional Kelly for safety
-    safe_fraction = optimal_fraction * kelly_fraction
-    
-    # Cap at 5% of bankroll per bet (Phase 5 Safety)
-    safe_fraction = min(safe_fraction, 0.05)
-    
-    stake = bankroll * safe_fraction
-    
+    if edge <= 0 or odds <= 1 or bankroll <= 0:
+        return 0.0
+
+    # Exact Kelly: f* = (p * odds - 1) / (odds - 1).
+    # With probability edge e = p - 1/odds, p * odds - 1 = e * odds.
+    optimal_fraction = (edge * odds) / (odds - 1.0)
+
+    # Apply fractional Kelly for safety and cap at 5% of bankroll per bet
+    safe_fraction = min(optimal_fraction * kelly_fraction, 0.05)
+
+    stake = float(bankroll) * safe_fraction
+
     # Minimum stake (avoid dust bets)
     if stake < 5:
-        return 5 if stake > 2 else 0  # Only round up if close to minimum
-    
+        return 5.0 if stake > 2 else 0.0
+
     return stake
 
 def should_place_bet(edge: float, model_prob: float, min_edge: float = None, confidence: float = None) -> tuple[bool, str]:
@@ -225,7 +219,7 @@ async def find_and_place_bets():
         res_daily_pl = await session.execute(stmt_daily_pl)
         daily_pl = res_daily_pl.scalar() or 0.0
         
-        MAX_DAILY_LOSS = wallet.balance * 0.05 # 5% of CURRENT bankroll
+        MAX_DAILY_LOSS = float(wallet.balance) * 0.05 # 5% of CURRENT bankroll
         
         if daily_pl < -MAX_DAILY_LOSS:
              logger.warning(
@@ -424,7 +418,8 @@ async def find_and_place_bets():
             selected_odds = odds.home_win if selection == 'H' else (odds.draw if selection == 'D' else odds.away_win)
             
             # Calculate Kelly stake
-            base_stake = calculate_kelly_stake(best_edge, selected_odds, wallet.balance, KELLY_FRACTION)
+            bal_f = float(wallet.balance)
+            base_stake = calculate_kelly_stake(best_edge, selected_odds, bal_f, KELLY_FRACTION)
             
             # Apply injury adjustments (from FPL integration)
             stake_multiplier = 1.0
@@ -446,8 +441,9 @@ async def find_and_place_bets():
             stake = base_stake * stake_multiplier
             
             # Final safety checks
-            if stake > wallet.balance:
-                stake = wallet.balance
+            bal_f = float(wallet.balance)
+            if stake > bal_f:
+                stake = bal_f
                 logger.warning(f"⚠️ Stake capped at full bankroll: ${stake:.2f}")
             
             if stake <= 0:
@@ -457,7 +453,7 @@ async def find_and_place_bets():
             
             # Calculate expected value
             expected_value = (model_prob * (selected_odds - 1)) - (1 - model_prob)
-            kelly_percentage = (stake / wallet.balance) * 100
+            kelly_percentage = (stake / bal_f) * 100
             
             logger.info(f"✅ BET APPROVED:")
             logger.info(f"   Selection: {selection} @ {selected_odds:.2f}")
@@ -475,7 +471,8 @@ async def find_and_place_bets():
                 profit=0.0
             )
             
-            wallet.balance -= stake
+            from decimal import Decimal, ROUND_HALF_UP
+            wallet.balance = Decimal(str(wallet.balance)) - Decimal(str(stake)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             session.add(new_bet)
             bets_placed += 1
         
@@ -615,14 +612,12 @@ def run_backtest():
             if m.full_time_result == selection:
                 status = "WON"
                 profit = (stake * selected_odds) - stake
-                wallet.balance += (stake * selected_odds) - stake # Add profit only? No, balance -= stake happens next?
-                # Re-logic:
-                # balance -= stake
-                # if win: balance += stake * odds
-                # Net: balance += (stake * odds) - stake
+                from decimal import Decimal, ROUND_HALF_UP
+                wallet.balance = Decimal(str(wallet.balance)) + Decimal(str(profit)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 wins += 1
             else:
-                wallet.balance -= stake
+                from decimal import Decimal, ROUND_HALF_UP
+                wallet.balance = Decimal(str(wallet.balance)) - Decimal(str(stake)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 profit = -stake
                 losses += 1
                 

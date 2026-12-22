@@ -152,8 +152,8 @@ class SimultaneousKellySolver:
         edges = np.array([bet['edge'] for bet in valid_bets])
         odds = np.array([bet['odds'] for bet in valid_bets])
         
-        # Simple Kelly: f_i = edge / (odds - 1)
-        initial = edges / (odds - 1)
+        # Exact Kelly initialization: f_i = (edge * odds) / (odds - 1)
+        initial = (edges * odds) / (odds - 1.0)
         initial = initial * self.kelly_fraction  # Apply fractional Kelly
         
         # Normalize to respect total constraint
@@ -247,13 +247,40 @@ class SimultaneousKellySolver:
             For correlated bets (e.g., "Team A wins" and "Team A over 1.5 goals"),
             you'd have positive covariance.
         """
-        # TODO: Implement Markowitz-style optimization with covariance
-        # For now, fall back to base solver
-        logger.warning(
-            "Covariance-aware solving not yet implemented. "
-            "Falling back to independence assumption."
-        )
-        return self.solve(bets)
+        if not bets:
+            return {}
+        if covariance_matrix is None:
+            return self.solve(bets)
+
+        # Covariance-adjusted Markowitz-Kelly approximation:
+        # maximize mu^T f - 0.5 * f^T Sigma f subject to 0 <= f_i <= max_single_bet, sum(f) <= max_total_fraction
+        cov = np.asarray(covariance_matrix, dtype=float)
+        n = len(bets)
+        if cov.shape != (n, n):
+            raise ValueError(f"covariance_matrix shape {cov.shape} does not match {n} bets")
+        # Symmetrize & add small ridge for numerical PSD stability
+        cov = 0.5 * (cov + cov.T) + np.eye(n) * 1e-6
+
+        mu = np.array([max(0.0, b["prob"] * b["odds"] - 1.0) for b in bets], dtype=float)
+        if np.all(mu <= 0):
+            return {b["id"]: 0.0 for b in bets}
+
+        def neg_obj(f: np.ndarray) -> float:
+            return float(-(mu @ f) + 0.5 * (f @ cov @ f) / max(self.kelly_fraction, 1e-6))
+
+        x0 = np.array([
+            min(self.max_single_bet, max(0.0, self.kelly_fraction * (b["prob"] * b["odds"] - 1.0) / max(b["odds"] - 1.0, 1e-6)))
+            if b["odds"] > 1.0 else 0.0
+            for b in bets
+        ], dtype=float)
+        if x0.sum() > self.max_total_fraction and x0.sum() > 0:
+            x0 *= self.max_total_fraction / x0.sum()
+
+        bounds = [(0.0, self.max_single_bet if mu[i] > 0 else 0.0) for i in range(n)]
+        constraints = [LinearConstraint(np.ones(n), lb=0.0, ub=self.max_total_fraction)]
+        res = minimize(neg_obj, x0=x0, method="SLSQP", bounds=bounds, constraints=constraints, options={"ftol": 1e-9, "maxiter": 500})
+        fracs = res.x if res.success else x0
+        return {bets[i]["id"]: float(max(0.0, fracs[i])) for i in range(n)}
     
     def get_kelly_multiplier_recommendation(
         self,
