@@ -188,7 +188,8 @@ async def find_and_place_bets_optimized(session, wallet, pending_bets_count, mat
         adjusted_fraction = optimal_fraction * bet_info['stake_multiplier']
         
         # Convert to stake amount
-        stake = adjusted_fraction * wallet.balance
+        bal_f = float(wallet.balance)
+        stake = adjusted_fraction * bal_f
         
         # Apply minimum stake logic
         min_stake = BET_SIZING_CONFIG['min_stake']
@@ -202,8 +203,8 @@ async def find_and_place_bets_optimized(session, wallet, pending_bets_count, mat
                 continue
         
         # Cap at available bankroll
-        if stake > wallet.balance:
-            stake = wallet.balance
+        if stake > bal_f:
+            stake = bal_f
             logger.warning(f"⚠️ Stake capped at remaining bankroll: ${stake:.2f}")
         
         if stake <= 0:
@@ -212,7 +213,7 @@ async def find_and_place_bets_optimized(session, wallet, pending_bets_count, mat
         
         # Calculate EV
         expected_value = (bet_info['prob'] * (bet_info['odds'] - 1)) - (1 - bet_info['prob'])
-        kelly_percentage = (stake / wallet.balance) * 100
+        kelly_percentage = (stake / bal_f) * 100
         
         logger.info(f"\n✅ PLACING BET: {bet_info['match_info']}")
         logger.info(f"   Selection: {bet_info['selection']} @ {bet_info['odds']:.2f}")
@@ -232,7 +233,8 @@ async def find_and_place_bets_optimized(session, wallet, pending_bets_count, mat
             profit=0.0
         )
         
-        wallet.balance -= stake
+        from decimal import Decimal, ROUND_HALF_UP
+        wallet.balance = Decimal(str(wallet.balance)) - Decimal(str(stake)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         total_staked += stake
         session.add(new_bet)
         bets_placed += 1
@@ -242,7 +244,7 @@ async def find_and_place_bets_optimized(session, wallet, pending_bets_count, mat
     logger.info(f"   Bets Evaluated: {len(matches)}")
     logger.info(f"   Bets Rejected: {bets_rejected}")
     logger.info(f"   Bets Placed: {bets_placed}")
-    logger.info(f"   Total Staked: ${total_staked:.2f} ({(total_staked/(wallet.balance + total_staked))*100:.1f}% of initial bankroll)")
+    logger.info(f"   Total Staked: ${total_staked:.2f} ({(total_staked/(float(wallet.balance) + total_staked))*100:.1f}% of initial bankroll)")
     logger.info(f"   New Bankroll: ${wallet.balance:.2f}")
     logger.info(f"   Total Pending: {pending_bets_count + bets_placed}/{MAX_SIMULTANEOUS_BETS}")
     logger.info(f"{'='*70}\n")

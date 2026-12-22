@@ -1,8 +1,13 @@
-from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, Boolean
+from sqlalchemy import Column, Integer, String, Float, Numeric, DateTime, ForeignKey, Boolean
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import declarative_base, relationship
-from datetime import datetime
+from datetime import datetime, timezone
 import os
+
+
+def utcnow() -> datetime:
+    """Timezone-aware UTC timestamp (stored naively on SQLite for compatibility)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 # Tests point this at a throwaway file so they never touch the real ledger.
 from .paths import DATA_DIR
@@ -18,7 +23,7 @@ DATABASE_URL = f"sqlite+aiosqlite:///{DB_PATH}"
 Base = declarative_base()
 
 # Async Engine
-engine = create_async_engine(DATABASE_URL, echo=False)
+engine = create_async_engine(DATABASE_URL, echo=False, connect_args={"timeout": 30})
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,
     class_=AsyncSession,
@@ -35,7 +40,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 # SYNC_DATABASE_URL = "postgresql://postgres:Coloreal%401@localhost:5432/smart_bets"
 SYNC_DATABASE_URL = f"sqlite:///{DB_PATH}"
-sync_engine = create_engine(SYNC_DATABASE_URL)
+sync_engine = create_engine(SYNC_DATABASE_URL, connect_args={"timeout": 30})
 SyncSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=sync_engine)
 
 class Team(Base):
@@ -170,7 +175,7 @@ class Odds(Base):
     home_win = Column(Float)
     draw = Column(Float)
     away_win = Column(Float)
-    updated_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=utcnow)
     
     match = relationship("Match", back_populates="odds")
 
@@ -178,7 +183,7 @@ class Odds(Base):
 class Wallet(Base):
     __tablename__ = "wallets"
     id = Column(Integer, primary_key=True, index=True)
-    balance = Column(Float, default=10000.0)
+    balance = Column(Numeric(12, 2), default=10000.00)
     owner = Column(String, unique=True, default="User")
 
 class OddsHistory(Base):
@@ -189,7 +194,7 @@ class OddsHistory(Base):
     home_win = Column(Float)
     draw = Column(Float)
     away_win = Column(Float)
-    timestamp = Column(DateTime, default=datetime.utcnow)
+    timestamp = Column(DateTime, default=utcnow)
     
     match = relationship("Match")
 
@@ -197,7 +202,7 @@ class Bet(Base):
     __tablename__ = "bets"
     id = Column(Integer, primary_key=True, index=True)
     match_id = Column(Integer, ForeignKey("matches.id"))
-    placed_at = Column(DateTime, default=datetime.utcnow)
+    placed_at = Column(DateTime, default=utcnow)
     bet_type = Column(String) # 'H', 'D', 'A'
     stake = Column(Float)
     odds_taken = Column(Float)
@@ -215,7 +220,7 @@ class Bet(Base):
 class ModelVersion(Base):
     __tablename__ = "model_versions"
     id = Column(Integer, primary_key=True, index=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     model_type = Column(String) # e.g. "xgb_pl_specialist"
     hyperparameters = Column(String) # JSON string
     training_dataset_size = Column(Integer)
@@ -256,9 +261,23 @@ class AutomatedBet(Base):
     kelly_fraction = Column(Float)
     stake = Column(Float)
     odds = Column(Float)
-    placed_at = Column(DateTime, default=datetime.utcnow)
+    placed_at = Column(DateTime, default=utcnow)
     settled_at = Column(DateTime, nullable=True)
     result = Column(String, nullable=True)
     profit = Column(Float, nullable=True)
     bankroll_before = Column(Float)
     bankroll_after = Column(Float, nullable=True)
+
+
+class RiskControl(Base):
+    """Persistent risk controls and emergency kill-switch (strictly paper-only)."""
+    __tablename__ = "risk_controls"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, unique=True, default="default")
+    paper_only = Column(Boolean, default=True, nullable=False)
+    kill_switch_engaged = Column(Boolean, default=False, nullable=False)
+    daily_loss_cap = Column(Numeric(12, 2), default=250.00, nullable=False)
+    max_drawdown_pct = Column(Float, default=0.20, nullable=False)
+    peak_bankroll = Column(Numeric(12, 2), default=10000.00, nullable=False)
+    negative_clv_enabled = Column(Boolean, default=False, nullable=False)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)

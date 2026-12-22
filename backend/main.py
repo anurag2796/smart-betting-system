@@ -531,9 +531,11 @@ async def place_manual_bet(bet_req: ManualBetRequest, db: AsyncSession = Depends
         await db.refresh(wallet)
 
     # 2. Take the stake in one statement that checks the balance, so two requests cannot both spend it
+    from decimal import Decimal, ROUND_HALF_UP
+    stake_dec = Decimal(str(bet_req.stake)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     debit = await db.execute(
-        update(Wallet).where(Wallet.id == wallet.id, Wallet.balance >= bet_req.stake)
-        .values(balance=Wallet.balance - bet_req.stake))
+        update(Wallet).where(Wallet.id == wallet.id, Wallet.balance >= stake_dec)
+        .values(balance=Wallet.balance - stake_dec))
     if debit.rowcount != 1:
         await db.rollback()
         raise HTTPException(status_code=400, detail="Insufficient funds")
@@ -703,7 +705,7 @@ async def get_passbook(owner: str = "User", db: AsyncSession = Depends(get_db)):
     events.sort(key=lambda x: x["time"])
 
     # Opening deposit: whatever makes the replayed events end at the wallet's balance
-    running_balance = wallet.balance + sum(e["amount"] for e in events if e["type"] == "DEBIT") \
+    running_balance = float(wallet.balance) + sum(e["amount"] for e in events if e["type"] == "DEBIT") \
         - sum(e["amount"] for e in events if e["type"] == "CREDIT")
     ledger.append({
         "date": (events[0]["time"].isoformat() if events else datetime.utcnow().isoformat()),
