@@ -6,7 +6,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
 
-from backend.database import (AsyncSessionLocal, AutomatedBet, Bet, Match, Odds, SyncSessionLocal, Team,
+from backend.database import (AsyncSessionLocal, AutomatedBet, Bet, Match, Odds, RiskControl, SyncSessionLocal, Team,
                               Wallet)
 from backend.main import app
 
@@ -16,7 +16,7 @@ def _leave_database_as_found():
     """The database is shared by the whole run: put back what other tests expect (no wallets or bets, one match)."""
     yield
     with SyncSessionLocal() as s:
-        for model in (AutomatedBet, Bet, Wallet, Odds):
+        for model in (AutomatedBet, Bet, Wallet, Odds, RiskControl):
             s.execute(delete(model))
         s.execute(delete(Match).where(Match.id > 1))
         s.execute(delete(Team).where(Team.id > 2))
